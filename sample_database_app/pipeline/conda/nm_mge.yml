@@ -1,0 +1,13 @@
+name: genomad
+channels:
+  - conda-forge
+  - bioconda
+  - defaults
+dependencies:
+  - python=3.10
+  - pip
+  - pandas
+  - numpy
+  - genomad
+  - diamond
+  - mmseqs2

@@ -1,0 +1,2 @@
+"""Standalone sample database application."""
+

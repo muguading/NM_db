@@ -1,0 +1,31 @@
+.DS_Store
+__pycache__/
+*.py[cod]
+*.log
+*.tmp
+*.bak
+*.swp
+
+.venv/
+venv/
+node_modules/
+dist/
+build/
+
+.codex/
+.impeccable.md
+
+# Local research data and generated analysis outputs.
+sample_database_app/data/
+sample_database_app/analysis_runs/
+sample_database_app/uploads/
+sample_database_app/exports/
+sample_database_app/reports/
+
+# Large third-party or generated public assets can be restored separately.
+sample_database_app/public/GrapeTree-master/
+sample_database_app/public/wf-flu-master/
+sample_database_app/public/zika-tutorial/
+
+# Local helper/output folders.
+stitch_meningitis_resistance_genome_database/

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" role="img" aria-label="临时系统标识">
+  <rect width="96" height="96" rx="22" fill="#f8fafc"/>
+  <rect x="9" y="9" width="78" height="78" rx="17" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+  <path d="M31 27h23c10 0 18 8 18 18v24H42c-10 0-18-8-18-18V34c0-4 3-7 7-7Z" fill="#1c3f5f"/>
+  <path d="M43 27h11c10 0 18 8 18 18v11H61c-10 0-18-8-18-18V27Z" fill="#236456"/>
+  <path d="M30 57h37" stroke="#ffffff" stroke-width="4" stroke-linecap="round" opacity=".92"/>
+  <path d="M34 45h20" stroke="#ffffff" stroke-width="4" stroke-linecap="round" opacity=".92"/>
+  <path d="M34 36h12" stroke="#ffffff" stroke-width="4" stroke-linecap="round" opacity=".92"/>
+  <circle cx="68" cy="30" r="10" fill="#f8fafc"/>
+</svg>

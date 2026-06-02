@@ -1,0 +1,1056 @@
+{
+  "models": {
+    "region": {
+      "rate": 107.19880768238475,
+      "alphabet": [
+        "North America",
+        "Oceania",
+        "South America",
+        "Southeast Asia",
+        "?"
+      ],
+      "equilibrium_probabilities": [
+        0.3448050525955185,
+        0.23112829093691636,
+        0.23309509054857938,
+        0.1909715659189858
+      ],
+      "transition_matrix": [
+        [
+          0.0,
+          0.7630676027005715,
+          2.9128139855684076,
+          0.7440505280957919
+        ],
+        [
+          0.7630676027005715,
+          0.0,
+          1.0997214730707705,
+          1.443079928077788
+        ],
+        [
+          2.9128139855684076,
+          1.0997214730707705,
+          0.0,
+          0.7444898620010157
+        ],
+        [
+          0.7440505280957919,
+          1.443079928077788,
+          0.7444898620010157,
+          0.0
+        ]
+      ]
+    },
+    "country": {
+      "rate": 8.24528675062269,
+      "alphabet": [
+        "American Samoa",
+        "Brazil",
+        "Colombia",
+        "Dominican Republic",
+        "Ecuador",
+        "French Polynesia",
+        "Guatemala",
+        "Honduras",
+        "Nicaragua",
+        "Panama",
+        "Puerto Rico",
+        "Singapore",
+        "Thailand",
+        "USA",
+        "Venezuela",
+        "?"
+      ],
+      "equilibrium_probabilities": [
+        0.06846778338773953,
+        0.06452947429467008,
+        0.06416069106304913,
+        0.06532472549889962,
+        0.0683195425634756,
+        0.06889550105183463,
+        0.06679648814834487,
+        0.06679648814834359,
+        0.06679648814834514,
+        0.0684787033519071,
+        0.06830920960262876,
+        0.06420348590388474,
+        0.06628856402310691,
+        0.06415000180601316,
+        0.06848285300775728
+      ],
+      "transition_matrix": [
+        [
+          0.0,
+          1.035923843749042,
+          1.033792506855605,
+          1.0346242160012176,
+          1.0337802553364175,
+          1.5519758645785329,
+          1.0337267421941696,
+          1.0337267421941696,
+          1.0337267421941696,
+          1.0338930416802095,
+          1.0338040894060145,
+          1.0340524694858402,
+          1.034396012104811,
+          1.0336875178804867,
+          1.0338435010699327
+        ],
+        [
+          1.035923843749042,
+          0.0,
+          1.0371612982487926,
+          1.0375861172265135,
+          1.551558882734634,
+          1.0370592662084357,
+          1.13474177959488,
+          1.1347417795948702,
+          1.1347417795949013,
+          1.037297869104802,
+          1.5511343336813037,
+          1.03605775299072,
+          1.0364673954007642,
+          1.035761864520019,
+          1.0363921426639566
+        ],
+        [
+          1.033792506855605,
+          1.0371612982487926,
+          0.0,
+          1.0346456702789921,
+          1.0338591246757256,
+          1.0349008632243009,
+          1.0338386865384723,
+          1.0338386865384723,
+          1.0338386865384723,
+          1.5419362938197898,
+          1.0338815094026368,
+          1.0340576597113138,
+          1.0343226813686188,
+          1.0337657007017098,
+          1.5434385601696692
+        ],
+        [
+          1.0346242160012176,
+          1.0375861172265135,
+          1.0346456702789921,
+          0.0,
+          1.0352156604269294,
+          1.0357593674536234,
+          1.034651699143008,
+          1.034651699143008,
+          1.0346516991430077,
+          1.0347997239068436,
+          1.0347134726479872,
+          1.0348428785662804,
+          1.0351399837801865,
+          1.1547483214223706,
+          1.0347519171947888
+        ],
+        [
+          1.0337802553364175,
+          1.551558882734634,
+          1.0338591246757256,
+          1.0352156604269294,
+          0.0,
+          1.0349688811808913,
+          1.0338241883143482,
+          1.0338241883143482,
+          1.0338241883143482,
+          1.0339631090627708,
+          1.0338797742657306,
+          1.0340637895857445,
+          1.034334067753017,
+          1.0337535120206016,
+          1.0339132167570597
+        ],
+        [
+          1.5519758645785329,
+          1.0370592662084357,
+          1.0349008632243009,
+          1.0357593674536234,
+          1.0349688811808913,
+          0.0,
+          1.0349104519822063,
+          1.0349104519822063,
+          1.0349104519822063,
+          1.0350770944962306,
+          1.0349924364568641,
+          1.0351605098329963,
+          1.0814563587107158,
+          1.034794228546384,
+          1.0350267263369939
+        ],
+        [
+          1.0337267421941696,
+          1.13474177959488,
+          1.0338386865384723,
+          1.034651699143008,
+          1.0338241883143482,
+          1.0349104519822063,
+          0.0,
+          1.2528312298061575,
+          1.2528312298062692,
+          1.0339052067432815,
+          1.034061843909298,
+          1.0340103869947186,
+          1.0342752278500036,
+          1.033708911731499,
+          1.0338566168546317
+        ],
+        [
+          1.0337267421941696,
+          1.1347417795948702,
+          1.0338386865384723,
+          1.034651699143008,
+          1.0338241883143482,
+          1.0349104519822063,
+          1.2528312298061575,
+          0.0,
+          1.2528312298061082,
+          1.0339052067432815,
+          1.034061843909298,
+          1.0340103869947186,
+          1.0342752278500036,
+          1.033708911731499,
+          1.0338566168546317
+        ],
+        [
+          1.0337267421941696,
+          1.1347417795949013,
+          1.0338386865384723,
+          1.0346516991430077,
+          1.0338241883143482,
+          1.0349104519822063,
+          1.2528312298062692,
+          1.2528312298061082,
+          0.0,
+          1.0339052067432812,
+          1.034061843909298,
+          1.0340103869947186,
+          1.0342752278500036,
+          1.0337089117314988,
+          1.0338566168546317
+        ],
+        [
+          1.0338930416802095,
+          1.037297869104802,
+          1.5419362938197898,
+          1.0347997239068436,
+          1.0339631090627708,
+          1.0350770944962306,
+          1.0339052067432815,
+          1.0339052067432815,
+          1.0339052067432812,
+          0.0,
+          1.0339869282055172,
+          1.0341703728246332,
+          1.034444809942664,
+          1.0338586772335818,
+          1.0364399527299244
+        ],
+        [
+          1.0338040894060145,
+          1.5511343336813037,
+          1.0338815094026368,
+          1.0347134726479872,
+          1.0338797742657306,
+          1.0349924364568641,
+          1.034061843909298,
+          1.034061843909298,
+          1.034061843909298,
+          1.0339869282055172,
+          0.0,
+          1.0340861090743505,
+          1.0343570861442544,
+          1.0337752415211618,
+          1.0339370425247285
+        ],
+        [
+          1.0340524694858402,
+          1.03605775299072,
+          1.0340576597113138,
+          1.0348428785662804,
+          1.0340637895857445,
+          1.0351605098329963,
+          1.0340103869947186,
+          1.0340103869947186,
+          1.0340103869947186,
+          1.0341703728246332,
+          1.0340861090743505,
+          0.0,
+          1.2377547995133678,
+          1.0339590632717368,
+          1.0341238838690645
+        ],
+        [
+          1.034396012104811,
+          1.0364673954007642,
+          1.0343226813686188,
+          1.0351399837801865,
+          1.034334067753017,
+          1.0814563587107158,
+          1.0342752278500036,
+          1.0342752278500036,
+          1.0342752278500036,
+          1.034444809942664,
+          1.0343570861442544,
+          1.2377547995133678,
+          0.0,
+          1.034226119449019,
+          1.0343968017183274
+        ],
+        [
+          1.0336875178804867,
+          1.035761864520019,
+          1.0337657007017098,
+          1.1547483214223706,
+          1.0337535120206016,
+          1.034794228546384,
+          1.033708911731499,
+          1.033708911731499,
+          1.0337089117314988,
+          1.0338586772335818,
+          1.0337752415211618,
+          1.0339590632717368,
+          1.034226119449019,
+          0.0,
+          1.0338122166803436
+        ],
+        [
+          1.0338435010699327,
+          1.0363921426639566,
+          1.5434385601696692,
+          1.0347519171947888,
+          1.0339132167570597,
+          1.0350267263369939,
+          1.0338566168546317,
+          1.0338566168546317,
+          1.0338566168546317,
+          1.0364399527299244,
+          1.0339370425247285,
+          1.0341238838690645,
+          1.0343968017183274,
+          1.0338122166803436,
+          0.0
+        ]
+      ]
+    }
+  },
+  "nodes": {
+    "NODE_0000000": {
+      "region": "Oceania",
+      "region_confidence": {
+        "Oceania": 0.6329891232335865,
+        "Southeast Asia": 0.33273245256381934,
+        "North America": 0.01779749303334374,
+        "South America": 0.01648093116925053
+      },
+      "region_entropy": 0.7949755437221269,
+      "country": "French Polynesia",
+      "country_confidence": {
+        "French Polynesia": 0.6859364961333395,
+        "Singapore": 0.18039167696706726,
+        "Thailand": 0.12556596084953306,
+        "American Samoa": 0.0011943298051307145
+      },
+      "country_entropy": 0.8870516782313088
+    },
+    "NODE_0000004": {
+      "region": "Southeast Asia",
+      "region_confidence": {
+        "Southeast Asia": 0.9844629741763425,
+        "Oceania": 0.0142916277978716
+      },
+      "region_entropy": 0.08531642354199619,
+      "country": "Singapore",
+      "country_confidence": {
+        "Singapore": 0.5179578444571656,
+        "Thailand": 0.35969401328241757,
+        "French Polynesia": 0.11848342351123807
+      },
+      "country_entropy": 0.9922800841076613
+    },
+    "Thailand/1610acTw": {
+      "region": "Southeast Asia",
+      "region_confidence": {
+        "Southeast Asia": 1.0
+      },
+      "region_entropy": -1.000088900581841e-12,
+      "country": "Thailand",
+      "country_confidence": {
+        "Thailand": 1.0
+      },
+      "country_entropy": -1.000088900581841e-12
+    },
+    "NODE_0000005": {
+      "region": "Southeast Asia",
+      "region_confidence": {
+        "Southeast Asia": 0.9995844895386504
+      },
+      "region_entropy": 0.003804651333711946,
+      "country": "Singapore",
+      "country_confidence": {
+        "Singapore": 0.9997525202321023
+      },
+      "country_entropy": 0.002455987230544137
+    },
+    "SG_018": {
+      "region": "Southeast Asia",
+      "region_confidence": {
+        "Southeast Asia": 1.0
+      },
+      "region_entropy": -1.000088900581841e-12,
+      "country": "Singapore",
+      "country_confidence": {
+        "Singapore": 1.0
+      },
+      "country_entropy": -1.000088900581841e-12
+    },
+    "NODE_0000006": {
+      "region": "Southeast Asia",
+      "region_confidence": {
+        "Southeast Asia": 0.9999984873103449
+      },
+      "region_entropy": 2.2528253442573367e-05,
+      "country": "Singapore",
+      "country_confidence": {
+        "Singapore": 0.999999999898429
+      },
+      "country_entropy": 2.4937962552946514e-09
+    },
+    "SG_056": {
+      "region": "Southeast Asia",
+      "region_confidence": {
+        "Southeast Asia": 1.0
+      },
+      "region_entropy": -1.000088900581841e-12,
+      "country": "Singapore",
+      "country_confidence": {
+        "Singapore": 1.0
+      },
+      "country_entropy": -1.000088900581841e-12
+    },
+    "SG_074": {
+      "region": "Southeast Asia",
+      "region_confidence": {
+        "Southeast Asia": 1.0
+      },
+      "region_entropy": -1.000088900581841e-12,
+      "country": "Singapore",
+      "country_confidence": {
+        "Singapore": 1.0
+      },
+      "country_entropy": -1.000088900581841e-12
+    },
+    "SG_027": {
+      "region": "Southeast Asia",
+      "region_confidence": {
+        "Southeast Asia": 1.0
+      },
+      "region_entropy": -1.000088900581841e-12,
+      "country": "Singapore",
+      "country_confidence": {
+        "Singapore": 1.0
+      },
+      "country_entropy": -1.000088900581841e-12
+    },
+    "NODE_0000003": {
+      "region": "Oceania",
+      "region_confidence": {
+        "Oceania": 0.999177313022829
+      },
+      "region_entropy": 0.0069861162783374335,
+      "country": "French Polynesia",
+      "country_confidence": {
+        "French Polynesia": 0.9995886657535857
+      },
+      "country_entropy": 0.003886510335650865
+    },
+    "SMGC_1": {
+      "region": "Oceania",
+      "region_confidence": {
+        "Oceania": 1.0
+      },
+      "region_entropy": -1.000088900581841e-12,
+      "country": "American Samoa",
+      "country_confidence": {
+        "American Samoa": 1.0
+      },
+      "country_entropy": -1.000088900581841e-12
+    },
+    "1_0087_PF": {
+      "region": "Oceania",
+      "region_confidence": {
+        "Oceania": 1.0
+      },
+      "region_entropy": -1.000088900581841e-12,
+      "country": "French Polynesia",
+      "country_confidence": {
+        "French Polynesia": 1.0
+      },
+      "country_entropy": -1.000088900581841e-12
+    },
+    "NODE_0000001": {
+      "region": "Oceania",
+      "region_confidence": {
+        "Oceania": 0.9991817322831765
+      },
+      "region_entropy": 0.0069980239191696735,
+      "country": "French Polynesia",
+      "country_confidence": {
+        "French Polynesia": 0.9999988986633157
+      },
+      "country_entropy": 1.709783083540507e-05
+    },
+    "1_0181_PF": {
+      "region": "Oceania",
+      "region_confidence": {
+        "Oceania": 1.0
+      },
+      "region_entropy": -1.000088900581841e-12,
+      "country": "French Polynesia",
+      "country_confidence": {
+        "French Polynesia": 0.9999999999999999
+      },
+      "country_entropy": -9.99866855976916e-13
+    },
+    "1_0199_PF": {
+      "region": "Oceania",
+      "region_confidence": {
+        "Oceania": 1.0
+      },
+      "region_entropy": -1.000088900581841e-12,
+      "country": "French Polynesia",
+      "country_confidence": {
+        "French Polynesia": 0.9999999999999999
+      },
+      "country_entropy": -9.99866855976916e-13
+    },
+    "NODE_0000009": {
+      "region": "South America",
+      "region_confidence": {
+        "South America": 0.9455405848866881,
+        "North America": 0.0491127673969718,
+        "Oceania": 0.005273844851408471
+      },
+      "region_entropy": 0.22931178086195012,
+      "country": "Brazil",
+      "country_confidence": {
+        "Brazil": 0.9999758302043581
+      },
+      "country_entropy": 0.00031547707529830984
+    },
+    "NODE_0000018": {
+      "region": "South America",
+      "region_confidence": {
+        "South America": 0.5417467618963978,
+        "North America": 0.4574487799014233
+      },
+      "region_entropy": 0.6959396922932093,
+      "country": "Brazil",
+      "country_confidence": {
+        "Brazil": 0.9977713752953464,
+        "Puerto Rico": 0.001841438021441404
+      },
+      "country_entropy": 0.01735603280521671
+    },
+    "PRVABC59": {
+      "region": "North America",
+      "region_confidence": {
+        "North America": 1.0
+      },
+      "region_entropy": -1.000088900581841e-12,
+      "country": "Puerto Rico",
+      "country_confidence": {
+        "Puerto Rico": 1.0
+      },
+      "country_entropy": -1.000088900581841e-12
+    },
+    "NODE_0000019": {
+      "region": "South America",
+      "region_confidence": {
+        "South America": 0.5338619062696749,
+        "North America": 0.46564635254409903
+      },
+      "region_entropy": 0.6950031895168207,
+      "country": "Brazil",
+      "country_confidence": {
+        "Brazil": 0.9979147156464205
+      },
+      "country_entropy": 0.017877674752529837
+    },
+    "Brazil/2016/ZBRC16": {
+      "region": "South America",
+      "region_confidence": {
+        "South America": 1.0
+      },
+      "region_entropy": -1.000088900581841e-12,
+      "country": "Brazil",
+      "country_confidence": {
+        "Brazil": 1.0
+      },
+      "country_entropy": -1.000088900581841e-12
+    },
+    "NODE_0000020": {
+      "region": "North America",
+      "region_confidence": {
+        "North America": 0.9943029817091641,
+        "South America": 0.00569012316601877
+      },
+      "region_entropy": 0.03517951907214294,
+      "country": "Guatemala",
+      "country_confidence": {
+        "Guatemala": 0.26155235283919,
+        "Nicaragua": 0.2615523528391216,
+        "Honduras": 0.26155235283911676,
+        "Brazil": 0.21408988783850577
+      },
+      "country_entropy": 1.3935838382001606
+    },
+    "Nica1_16": {
+      "region": "North America",
+      "region_confidence": {
+        "North America": 1.0
+      },
+      "region_entropy": -1.000088900581841e-12,
+      "country": "Nicaragua",
+      "country_confidence": {
+        "Nicaragua": 1.0
+      },
+      "country_entropy": -1.000088900581841e-12
+    },
+    "V8375": {
+      "region": "North America",
+      "region_confidence": {
+        "North America": 1.0
+      },
+      "region_entropy": -1.000088900581841e-12,
+      "country": "Guatemala",
+      "country_confidence": {
+        "Guatemala": 1.0
+      },
+      "country_entropy": -1.000088900581841e-12
+    },
+    "HND/2016/HU_ME59": {
+      "region": "North America",
+      "region_confidence": {
+        "North America": 1.0
+      },
+      "region_entropy": -1.000088900581841e-12,
+      "country": "Honduras",
+      "country_confidence": {
+        "Honduras": 1.0
+      },
+      "country_entropy": -1.000088900581841e-12
+    },
+    "NODE_0000010": {
+      "region": "South America",
+      "region_confidence": {
+        "South America": 0.9993400421160474
+      },
+      "region_entropy": 0.005534996884252102,
+      "country": "Brazil",
+      "country_confidence": {
+        "Brazil": 0.9999996568481015
+      },
+      "country_entropy": 5.568620935568044e-06
+    },
+    "Brazil/2015/ZBRC301": {
+      "region": "South America",
+      "region_confidence": {
+        "South America": 1.0
+      },
+      "region_entropy": -1.000088900581841e-12,
+      "country": "Brazil",
+      "country_confidence": {
+        "Brazil": 1.0
+      },
+      "country_entropy": -1.000088900581841e-12
+    },
+    "NODE_0000012": {
+      "region": "South America",
+      "region_confidence": {
+        "South America": 0.999203758402926
+      },
+      "region_entropy": 0.006653587301292446,
+      "country": "Brazil",
+      "country_confidence": {
+        "Brazil": 0.999999995802409
+      },
+      "country_entropy": 9.56860610528155e-08
+    },
+    "Brazil/2015/ZBRC303": {
+      "region": "South America",
+      "region_confidence": {
+        "South America": 1.0
+      },
+      "region_entropy": -1.000088900581841e-12,
+      "country": "Brazil",
+      "country_confidence": {
+        "Brazil": 1.0
+      },
+      "country_entropy": -1.000088900581841e-12
+    },
+    "BRA/2016/FC_6706": {
+      "region": "South America",
+      "region_confidence": {
+        "South America": 1.0
+      },
+      "region_entropy": -1.000088900581841e-12,
+      "country": "Brazil",
+      "country_confidence": {
+        "Brazil": 0.9999999999999999
+      },
+      "country_entropy": -9.99866855976916e-13
+    },
+    "NODE_0000013": {
+      "region": "South America",
+      "region_confidence": {
+        "South America": 0.9930576579311204,
+        "North America": 0.006874539592834145
+      },
+      "region_entropy": 0.0418414060282815,
+      "country": "Colombia",
+      "country_confidence": {
+        "Colombia": 0.9943297612983335,
+        "Brazil": 0.003190698219178961,
+        "Panama": 0.001908001380132249
+      },
+      "country_entropy": 0.040355322667594604
+    },
+    "Colombia/2016/ZC204Se": {
+      "region": "South America",
+      "region_confidence": {
+        "South America": 1.0
+      },
+      "region_entropy": -1.000088900581841e-12,
+      "country": "Colombia",
+      "country_confidence": {
+        "Colombia": 1.0
+      },
+      "country_entropy": -1.000088900581841e-12
+    },
+    "NODE_0000014": {
+      "region": "South America",
+      "region_confidence": {
+        "South America": 0.9161043349266751,
+        "North America": 0.0835526866155606
+      },
+      "region_entropy": 0.29061379086161715,
+      "country": "Colombia",
+      "country_confidence": {
+        "Colombia": 0.9924210956427482,
+        "Panama": 0.005107128179265696,
+        "Venezuela": 0.0014660703884565372
+      },
+      "country_entropy": 0.05115472600108078
+    },
+    "PAN/CDC_259359_V1_V3/2015": {
+      "region": "North America",
+      "region_confidence": {
+        "North America": 1.0
+      },
+      "region_entropy": -1.000088900581841e-12,
+      "country": "Panama",
+      "country_confidence": {
+        "Panama": 1.0
+      },
+      "country_entropy": -1.000088900581841e-12
+    },
+    "NODE_0000015": {
+      "region": "South America",
+      "region_confidence": {
+        "South America": 0.9928571239899466,
+        "North America": 0.007073385052689915
+      },
+      "region_entropy": 0.0428444866306325,
+      "country": "Colombia",
+      "country_confidence": {
+        "Colombia": 0.9941548366833185,
+        "Venezuela": 0.004117782855278769,
+        "Panama": 0.0014637972943627123
+      },
+      "country_entropy": 0.04026550868303481
+    },
+    "VEN/UF_1/2016": {
+      "region": "South America",
+      "region_confidence": {
+        "South America": 1.0
+      },
+      "region_entropy": -1.000088900581841e-12,
+      "country": "Venezuela",
+      "country_confidence": {
+        "Venezuela": 0.9999999999999999
+      },
+      "country_entropy": -9.99866855976916e-13
+    },
+    "NODE_0000016": {
+      "region": "South America",
+      "region_confidence": {
+        "South America": 0.9988424729929416,
+        "North America": 0.0011202577804354584
+      },
+      "region_entropy": 0.009167923689474167,
+      "country": "Colombia",
+      "country_confidence": {
+        "Colombia": 0.9999952668978523
+      },
+      "country_entropy": 6.622931805056378e-05
+    },
+    "COL/FLR_00024/2015": {
+      "region": "South America",
+      "region_confidence": {
+        "South America": 1.0
+      },
+      "region_entropy": -1.000088900581841e-12,
+      "country": "Colombia",
+      "country_confidence": {
+        "Colombia": 1.0
+      },
+      "country_entropy": -1.000088900581841e-12
+    },
+    "COL/FLR_00008/2015": {
+      "region": "South America",
+      "region_confidence": {
+        "South America": 1.0
+      },
+      "region_entropy": -1.000088900581841e-12,
+      "country": "Colombia",
+      "country_confidence": {
+        "Colombia": 1.0
+      },
+      "country_entropy": -1.000088900581841e-12
+    },
+    "NODE_0000022": {
+      "region": "South America",
+      "region_confidence": {
+        "South America": 0.9646099824554809,
+        "North America": 0.03483949900701356
+      },
+      "region_entropy": 0.15599451466165173,
+      "country": "Brazil",
+      "country_confidence": {
+        "Brazil": 0.9981744008100488,
+        "Ecuador": 0.0014364628838257761
+      },
+      "country_entropy": 0.014379374907930674
+    },
+    "EcEs062_16": {
+      "region": "South America",
+      "region_confidence": {
+        "South America": 0.9999999999999999
+      },
+      "region_entropy": -9.99866855976916e-13,
+      "country": "Ecuador",
+      "country_confidence": {
+        "Ecuador": 0.9999999999999999
+      },
+      "country_entropy": -9.99866855976916e-13
+    },
+    "NODE_0000023": {
+      "region": "South America",
+      "region_confidence": {
+        "South America": 0.9044359544436211,
+        "North America": 0.09517426615870611
+      },
+      "region_entropy": 0.31797447055588796,
+      "country": "Brazil",
+      "country_confidence": {
+        "Brazil": 0.9981591907462171,
+        "Dominican Republic": 0.0012909190569329195
+      },
+      "country_entropy": 0.01464294343436727
+    },
+    "Brazil/2015/ZBRA105": {
+      "region": "South America",
+      "region_confidence": {
+        "South America": 0.9999999999999999
+      },
+      "region_entropy": -9.99866855976916e-13,
+      "country": "Brazil",
+      "country_confidence": {
+        "Brazil": 1.0
+      },
+      "country_entropy": -1.000088900581841e-12
+    },
+    "NODE_0000024": {
+      "region": "North America",
+      "region_confidence": {
+        "North America": 0.9155881744830684,
+        "South America": 0.08408661028979064
+      },
+      "region_entropy": 0.29175700862216386,
+      "country": "Dominican Republic",
+      "country_confidence": {
+        "Dominican Republic": 0.9994352962348051
+      },
+      "country_entropy": 0.004830359518363786
+    },
+    "DOM/2016/BB_0433": {
+      "region": "North America",
+      "region_confidence": {
+        "North America": 1.0
+      },
+      "region_entropy": -1.000088900581841e-12,
+      "country": "Dominican Republic",
+      "country_confidence": {
+        "Dominican Republic": 0.9999999999999999
+      },
+      "country_entropy": -9.99866855976916e-13
+    },
+    "NODE_0000025": {
+      "region": "North America",
+      "region_confidence": {
+        "North America": 0.9989125468550382,
+        "South America": 0.0010852186323925775
+      },
+      "region_entropy": 0.00852508585995852,
+      "country": "Dominican Republic",
+      "country_confidence": {
+        "Dominican Republic": 0.9999992852893167
+      },
+      "country_entropy": 1.121339873890451e-05
+    },
+    "DOM/2016/MA_WGS16_011": {
+      "region": "North America",
+      "region_confidence": {
+        "North America": 1.0
+      },
+      "region_entropy": -1.000088900581841e-12,
+      "country": "Dominican Republic",
+      "country_confidence": {
+        "Dominican Republic": 1.0
+      },
+      "country_entropy": -1.000088900581841e-12
+    },
+    "DOM/2016/BB_0183": {
+      "region": "North America",
+      "region_confidence": {
+        "North America": 1.0
+      },
+      "region_entropy": -1.000088900581841e-12,
+      "country": "Dominican Republic",
+      "country_confidence": {
+        "Dominican Republic": 1.0
+      },
+      "country_entropy": -1.000088900581841e-12
+    },
+    "NODE_0000027": {
+      "region": "North America",
+      "region_confidence": {
+        "North America": 0.998871313543354,
+        "South America": 0.0010929484779587232
+      },
+      "region_entropy": 0.008971021051239427,
+      "country": "USA",
+      "country_confidence": {
+        "USA": 0.5042205570455918,
+        "Dominican Republic": 0.49577407013658303
+      },
+      "country_entropy": 0.693192131033265
+    },
+    "NODE_0000028": {
+      "region": "North America",
+      "region_confidence": {
+        "North America": 0.9990689413518532
+      },
+      "region_entropy": 0.007597811880593088,
+      "country": "USA",
+      "country_confidence": {
+        "USA": 0.9996945421708828
+      },
+      "country_entropy": 0.002793512096899381
+    },
+    "USA/2016/FLUR022": {
+      "region": "North America",
+      "region_confidence": {
+        "North America": 1.0
+      },
+      "region_entropy": -1.000088900581841e-12,
+      "country": "USA",
+      "country_confidence": {
+        "USA": 1.0
+      },
+      "country_entropy": -1.000088900581841e-12
+    },
+    "Aedes_aegypti/USA/2016/FL05": {
+      "region": "North America",
+      "region_confidence": {
+        "North America": 1.0
+      },
+      "region_entropy": -1.000088900581841e-12,
+      "country": "USA",
+      "country_confidence": {
+        "USA": 1.0
+      },
+      "country_entropy": -1.000088900581841e-12
+    },
+    "NODE_0000029": {
+      "region": "North America",
+      "region_confidence": {
+        "North America": 0.9989783603416926
+      },
+      "region_entropy": 0.008234268783934302,
+      "country": "USA",
+      "country_confidence": {
+        "USA": 0.5042205566855964,
+        "Dominican Republic": 0.49577407065487594
+      },
+      "country_entropy": 0.6931921288189037
+    },
+    "DOM/2016/BB_0059": {
+      "region": "North America",
+      "region_confidence": {
+        "North America": 1.0
+      },
+      "region_entropy": -1.000088900581841e-12,
+      "country": "Dominican Republic",
+      "country_confidence": {
+        "Dominican Republic": 1.0
+      },
+      "country_entropy": -1.000088900581841e-12
+    },
+    "NODE_0000030": {
+      "region": "North America",
+      "region_confidence": {
+        "North America": 0.9990787055459349
+      },
+      "region_entropy": 0.007529083526394449,
+      "country": "USA",
+      "country_confidence": {
+        "USA": 0.999694542170651
+      },
+      "country_entropy": 0.0027935120981148484
+    },
+    "USA/2016/FL022": {
+      "region": "North America",
+      "region_confidence": {
+        "North America": 1.0
+      },
+      "region_entropy": -1.000088900581841e-12,
+      "country": "USA",
+      "country_confidence": {
+        "USA": 1.0
+      },
+      "country_entropy": -1.000088900581841e-12
+    },
+    "USA/2016/FLWB042": {
+      "region": "North America",
+      "region_confidence": {
+        "North America": 1.0
+      },
+      "region_entropy": -1.000088900581841e-12,
+      "country": "USA",
+      "country_confidence": {
+        "USA": 1.0
+      },
+      "country_entropy": -1.000088900581841e-12
+    }
+  },
+  "generated_by": {
+    "program": "augur",
+    "version": "33.1.0"
+  }
+}

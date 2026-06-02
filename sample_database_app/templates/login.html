@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>脑膜炎奈瑟基因组数据库安全登录</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="{{ url_for('static', filename='login.css') }}">
+  </head>
+  <body>
+    <main class="login-shell">
+      <section class="login-visual" aria-label="数据库品牌信息">
+        <img class="login-visual-image" src="{{ url_for('static', filename='Patho_flat.png') }}" alt="">
+        <div class="login-visual-shade"></div>
+        <div class="login-visual-grid" aria-hidden="true"></div>
+        <div class="login-brand">
+          <div class="login-mark" aria-hidden="true">
+            <img src="{{ url_for('static', filename='temp_mark.svg') }}" alt="">
+          </div>
+          <p class="login-kicker">临床基因组工作台</p>
+          <h1>脑膜炎奈瑟基因组数据库</h1>
+          <p class="login-lede">面向临床检验、院感监测与基因组流行病学协作的高可信样本主档入口。</p>
+          <div class="login-proof-grid" aria-label="系统状态">
+            <div>
+              <strong>全流程留痕</strong>
+              <span>登录、导入、发布全流程留痕</span>
+            </div>
+            <div>
+              <strong>样本集中治理</strong>
+              <span>最终 fasta、分型与耐药摘要集中治理</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="login-panel" aria-label="用户登录">
+        <div class="login-card">
+          <div class="mobile-brand">
+            <div class="login-mark small" aria-hidden="true"><img src="{{ url_for('static', filename='temp_mark.svg') }}" alt=""></div>
+            <strong>脑膜炎奈瑟基因组数据库</strong>
+          </div>
+          <div class="login-card-head">
+            <p class="login-kicker">受控访问</p>
+            <h2>用户登录</h2>
+            <p>使用授权账号进入脑膜炎奈瑟基因组数据库。</p>
+          </div>
+
+          <form id="login-form" class="login-form">
+            <label>
+              <span>用户 ID / 邮箱</span>
+              <input id="login-username" name="username" autocomplete="username" placeholder="admin 或 工号 / 邮箱" required>
+            </label>
+
+            <label>
+              <span>密码</span>
+              <div class="password-field">
+                <input id="login-password" name="password" type="password" autocomplete="current-password" placeholder="输入访问密码" required>
+                <button id="toggle-login-password" type="button" aria-label="显示或隐藏密码">显示</button>
+              </div>
+            </label>
+
+            <div class="login-form-split">
+              <label>
+                <span>角色</span>
+                <select id="login-role" name="role">
+                  <option value="admin">管理员</option>
+                  <option value="user">普通用户</option>
+                </select>
+              </label>
+              <label>
+                <span>机构 / 组</span>
+                <input id="login-group" name="group_name" value="闵中心医院" autocomplete="organization">
+              </label>
+            </div>
+
+            <p id="login-error" class="login-error hidden" role="alert"></p>
+            <button id="login-submit" class="login-submit" type="submit">
+              <span>进入数据库</span>
+              <b aria-hidden="true">→</b>
+            </button>
+          </form>
+
+          <footer class="login-compliance">
+            <strong>受限访问</strong>
+            <p>仅限授权人员使用。系统会记录会话、样本导入、审核与发布行为。</p>
+          </footer>
+        </div>
+      </section>
+    </main>
+    <script src="{{ url_for('static', filename='login.js') }}"></script>
+  </body>
+</html>

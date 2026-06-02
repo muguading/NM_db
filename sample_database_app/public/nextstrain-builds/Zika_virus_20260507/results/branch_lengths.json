@@ -1,0 +1,730 @@
+{
+  "alignment": "results/aligned.fasta",
+  "clock": {
+    "cov": [
+      [
+        5.948081651575425e-08,
+        -0.00011989898569639141
+      ],
+      [
+        -0.0001198989856963914,
+        0.24168760823965393
+      ]
+    ],
+    "intercept": -2.0695101564662277,
+    "rate": 0.0010286663792899247,
+    "rate_std": 0.00024388689287404162,
+    "rtt_Tmrca": 2011.8380440262704
+  },
+  "generated_by": {
+    "program": "augur",
+    "version": "33.1.0"
+  },
+  "input_tree": "results/tree_raw.nwk",
+  "nodes": {
+    "1_0087_PF": {
+      "branch_length": 0.00031761519122780815,
+      "clock_length": 0.00031761519122780815,
+      "date": "2013-12-01",
+      "date_inferred": false,
+      "mutation_length": 0.0002788124211380612,
+      "num_date_confidence": [
+        2013.9164383561645,
+        2013.9164383561645
+      ],
+      "numdate": 2013.9164383561645,
+      "raw_date": "2013-12-01"
+    },
+    "1_0181_PF": {
+      "branch_length": 0.00018956494533892664,
+      "clock_length": 0.00018956494533892664,
+      "date": "2013-12-01",
+      "date_inferred": false,
+      "mutation_length": 0.00027881046687779087,
+      "num_date_confidence": [
+        2013.9164383561645,
+        2013.9164383561645
+      ],
+      "numdate": 2013.9164383561645,
+      "raw_date": "2013-12-01"
+    },
+    "1_0199_PF": {
+      "branch_length": 0.00010501702375327951,
+      "clock_length": 0.00010501702375327951,
+      "date": "2013-11-01",
+      "date_inferred": false,
+      "mutation_length": 0.0001867411302010114,
+      "num_date_confidence": [
+        2013.8342465753424,
+        2013.8342465753424
+      ],
+      "numdate": 2013.8342465753424,
+      "raw_date": "2013-11-01"
+    },
+    "Aedes_aegypti/USA/2016/FL05": {
+      "branch_length": 0.00026316054648748387,
+      "clock_length": 0.00026316054648748387,
+      "date": "2016-09-09",
+      "date_inferred": false,
+      "mutation_length": 0.0002787842197165924,
+      "num_date_confidence": [
+        2016.6898907103825,
+        2016.6898907103825
+      ],
+      "numdate": 2016.6898907103825,
+      "raw_date": "2016-09-09"
+    },
+    "BRA/2016/FC_6706": {
+      "branch_length": 0.001144662254118023,
+      "clock_length": 0.001144662254118023,
+      "date": "2016-04-08",
+      "date_inferred": false,
+      "mutation_length": 0.001025162070475687,
+      "num_date_confidence": [
+        2016.26912568306,
+        2016.26912568306
+      ],
+      "numdate": 2016.26912568306,
+      "raw_date": "2016-04-08"
+    },
+    "Brazil/2015/ZBRA105": {
+      "branch_length": 0.00018394414933602457,
+      "clock_length": 0.00018394414933602457,
+      "date": "2015-02-23",
+      "date_inferred": false,
+      "mutation_length": 0.00027945488347526186,
+      "num_date_confidence": [
+        2015.1465753424657,
+        2015.1465753424657
+      ],
+      "numdate": 2015.1465753424657,
+      "raw_date": "2015-02-23"
+    },
+    "Brazil/2015/ZBRC301": {
+      "branch_length": 0.0005929941817746573,
+      "clock_length": 0.0005929941817746573,
+      "date": "2015-05-13",
+      "date_inferred": false,
+      "mutation_length": 0.0007455304672390477,
+      "num_date_confidence": [
+        2015.36301369863,
+        2015.36301369863
+      ],
+      "numdate": 2015.36301369863,
+      "raw_date": "2015-05-13"
+    },
+    "Brazil/2015/ZBRC303": {
+      "branch_length": 0.00021539358391598797,
+      "clock_length": 0.00021539358391598797,
+      "date": "2015-05-14",
+      "date_inferred": false,
+      "mutation_length": 9.43390774983622e-05,
+      "num_date_confidence": [
+        2015.3657534246574,
+        2015.3657534246574
+      ],
+      "numdate": 2015.3657534246574,
+      "raw_date": "2015-05-14"
+    },
+    "Brazil/2016/ZBRC16": {
+      "branch_length": 0.001166186670325975,
+      "clock_length": 0.001166186670325975,
+      "date": "2016-01-19",
+      "date_inferred": false,
+      "mutation_length": 0.0014093646115924602,
+      "num_date_confidence": [
+        2016.0505464480875,
+        2016.0505464480875
+      ],
+      "numdate": 2016.0505464480875,
+      "raw_date": "2016-01-19"
+    },
+    "COL/FLR_00008/2015": {
+      "branch_length": 0.00017161630332447435,
+      "clock_length": 0.00017161630332447435,
+      "date": "2015-12-01",
+      "date_inferred": false,
+      "mutation_length": 0.00037173799829712793,
+      "num_date_confidence": [
+        2015.9164383561645,
+        2015.9164383561645
+      ],
+      "numdate": 2015.9164383561645,
+      "raw_date": "2015-12-01"
+    },
+    "COL/FLR_00024/2015": {
+      "branch_length": 0.00017161630332447435,
+      "clock_length": 0.00017161630332447435,
+      "date": "2015-12-01",
+      "date_inferred": false,
+      "mutation_length": 0.0001858700029597299,
+      "num_date_confidence": [
+        2015.9164383561645,
+        2015.9164383561645
+      ],
+      "numdate": 2015.9164383561645,
+      "raw_date": "2015-12-01"
+    },
+    "Colombia/2016/ZC204Se": {
+      "branch_length": 0.0006710201867471087,
+      "clock_length": 0.0006710201867471087,
+      "date": "2016-01-06",
+      "date_inferred": false,
+      "mutation_length": 0.00046476398180435,
+      "num_date_confidence": [
+        2016.0150273224044,
+        2016.0150273224044
+      ],
+      "numdate": 2016.0150273224044,
+      "raw_date": "2016-01-06"
+    },
+    "DOM/2016/BB_0059": {
+      "branch_length": 0.00029977027404499805,
+      "clock_length": 0.00029977027404499805,
+      "date": "2016-04-04",
+      "date_inferred": false,
+      "mutation_length": 0.00027989600173262193,
+      "num_date_confidence": [
+        2016.2581967213114,
+        2016.2581967213114
+      ],
+      "numdate": 2016.2581967213114,
+      "raw_date": "2016-04-04"
+    },
+    "DOM/2016/BB_0183": {
+      "branch_length": 0.0005619958346193693,
+      "clock_length": 0.0005619958346193693,
+      "date": "2016-04-18",
+      "date_inferred": false,
+      "mutation_length": 0.0006507077010871023,
+      "num_date_confidence": [
+        2016.2964480874316,
+        2016.2964480874316
+      ],
+      "numdate": 2016.2964480874316,
+      "raw_date": "2016-04-18"
+    },
+    "DOM/2016/BB_0433": {
+      "branch_length": 0.0007906069566389305,
+      "clock_length": 0.0007906069566389305,
+      "date": "2016-06-13",
+      "date_inferred": false,
+      "mutation_length": 0.0010233806347424881,
+      "num_date_confidence": [
+        2016.4494535519125,
+        2016.4494535519125
+      ],
+      "numdate": 2016.4494535519125,
+      "raw_date": "2016-06-13"
+    },
+    "DOM/2016/MA_WGS16_011": {
+      "branch_length": 0.0006997134646336035,
+      "clock_length": 0.0006997134646336035,
+      "date": "2016-06-06",
+      "date_inferred": false,
+      "mutation_length": 0.0006515295479483723,
+      "num_date_confidence": [
+        2016.4303278688524,
+        2016.4303278688524
+      ],
+      "numdate": 2016.4303278688524,
+      "raw_date": "2016-06-06"
+    },
+    "EcEs062_16": {
+      "branch_length": 0.001546364209835201,
+      "clock_length": 0.001546364209835201,
+      "date": "2016-04-01",
+      "date_inferred": false,
+      "mutation_length": 0.0016747984584859583,
+      "num_date_confidence": [
+        2016.25,
+        2016.25
+      ],
+      "numdate": 2016.25,
+      "raw_date": "2016-04-01"
+    },
+    "HND/2016/HU_ME59": {
+      "branch_length": 0.0009264783473123261,
+      "clock_length": 0.0009264783473123261,
+      "date": "2016-05-13",
+      "date_inferred": false,
+      "mutation_length": 0.00037188438647283014,
+      "num_date_confidence": [
+        2016.3647540983607,
+        2016.3647540983607
+      ],
+      "numdate": 2016.3647540983607,
+      "raw_date": "2016-05-13"
+    },
+    "NODE_0000000": {
+      "branch_length": 0.001,
+      "clock_length": 0.001,
+      "date": "2012-01-06",
+      "date_inferred": true,
+      "mutation_length": 0.001,
+      "num_date_confidence": [
+        2010.0986028902996,
+        2012.6180311885744
+      ],
+      "numdate": 2012.0157853862838
+    },
+    "NODE_0000001": {
+      "branch_length": 0.00012805024588888152,
+      "clock_length": 0.00012805024588888152,
+      "date": "2013-09-25",
+      "date_inferred": true,
+      "mutation_length": 9.288572998448286e-05,
+      "num_date_confidence": [
+        2013.585791395688,
+        2013.7918071639926
+      ],
+      "numdate": 2013.7321561154347
+    },
+    "NODE_0000003": {
+      "branch_length": 0.001637522617585858,
+      "clock_length": 0.001637522617585858,
+      "date": "2013-08-10",
+      "date_inferred": true,
+      "mutation_length": 0.0020473201909478956,
+      "num_date_confidence": [
+        2013.5206328424238,
+        2013.7698811948235
+      ],
+      "numdate": 2013.607674312134
+    },
+    "NODE_0000004": {
+      "branch_length": 0.0030170986933418156,
+      "clock_length": 0.0030170986933418156,
+      "date": "2014-12-13",
+      "date_inferred": true,
+      "mutation_length": 0.0027006074607157627,
+      "num_date_confidence": [
+        2014.4708069095082,
+        2015.3914969978957
+      ],
+      "numdate": 2014.948805026164
+    },
+    "NODE_0000005": {
+      "branch_length": 0.0012344620874338037,
+      "clock_length": 0.0012344620874338037,
+      "date": "2016-02-24",
+      "date_inferred": true,
+      "mutation_length": 0.0008366542439875586,
+      "num_date_confidence": [
+        2015.7288241646527,
+        2016.3544148792266
+      ],
+      "numdate": 2016.1488657186171
+    },
+    "NODE_0000006": {
+      "branch_length": 0.00020525866530695172,
+      "clock_length": 0.00020525866530695172,
+      "date": "2016-05-07",
+      "date_inferred": true,
+      "mutation_length": 0.00018582179922379738,
+      "num_date_confidence": [
+        2016.2741253221488,
+        2016.5751080930409
+      ],
+      "numdate": 2016.3484043342844
+    },
+    "NODE_0000009": {
+      "branch_length": 0.0009477514490056765,
+      "clock_length": 0.0009477514490056765,
+      "date": "2014-08-27",
+      "date_inferred": true,
+      "mutation_length": 0.0006505159782162785,
+      "num_date_confidence": [
+        2014.312102136044,
+        2014.8705286634001
+      ],
+      "numdate": 2014.653496083462
+    },
+    "NODE_0000010": {
+      "branch_length": 0.00013686273446278548,
+      "clock_length": 0.00013686273446278548,
+      "date": "2014-10-15",
+      "date_inferred": true,
+      "mutation_length": 0.00018578753714340818,
+      "num_date_confidence": [
+        2014.5456582016625,
+        2015.0924529193094
+      ],
+      "numdate": 2014.7865447931488
+    },
+    "NODE_0000012": {
+      "branch_length": 0.0003804188619114784,
+      "clock_length": 0.0003804188619114784,
+      "date": "2015-02-27",
+      "date_inferred": true,
+      "mutation_length": 9.288591380031854e-05,
+      "num_date_confidence": [
+        2014.8753899735957,
+        2015.3422108036195
+      ],
+      "numdate": 2015.1563623254124
+    },
+    "NODE_0000013": {
+      "branch_length": 0.0005926784886431998,
+      "clock_length": 0.0005926784886431998,
+      "date": "2015-05-13",
+      "date_inferred": true,
+      "mutation_length": 0.0010227461319919338,
+      "num_date_confidence": [
+        2015.0397485290644,
+        2015.4943322325457
+      ],
+      "numdate": 2015.3627068030828
+    },
+    "NODE_0000014": {
+      "branch_length": 6.0278165930918726e-05,
+      "clock_length": 6.0278165930918726e-05,
+      "date": "2015-06-03",
+      "date_inferred": true,
+      "mutation_length": 0.00018577380614732465,
+      "num_date_confidence": [
+        2015.1800267305819,
+        2015.5856192330186
+      ],
+      "numdate": 2015.4213051661134
+    },
+    "NODE_0000015": {
+      "branch_length": 0.0002708837735796582,
+      "clock_length": 0.0002708837735796582,
+      "date": "2015-09-07",
+      "date_inferred": true,
+      "mutation_length": 0.000557598902356697,
+      "num_date_confidence": [
+        2015.5556836159972,
+        2015.8157672827804
+      ],
+      "numdate": 2015.6846400811385
+    },
+    "NODE_0000016": {
+      "branch_length": 6.682678897206203e-05,
+      "clock_length": 6.682678897206203e-05,
+      "date": "2015-10-01",
+      "date_inferred": true,
+      "mutation_length": 9.289232820005461e-05,
+      "num_date_confidence": [
+        2015.6495989480952,
+        2015.8477545835124
+      ],
+      "numdate": 2015.749604573337
+    },
+    "NODE_0000018": {
+      "branch_length": 0.00010661334471200393,
+      "clock_length": 0.00010661334471200393,
+      "date": "2014-10-04",
+      "date_inferred": true,
+      "mutation_length": 9.288672128020587e-05,
+      "num_date_confidence": [
+        2014.3963708632723,
+        2014.9946396844869
+      ],
+      "numdate": 2014.7571383788245
+    },
+    "NODE_0000019": {
+      "branch_length": 0.00016429872522708867,
+      "clock_length": 0.00016429872522708867,
+      "date": "2014-12-01",
+      "date_inferred": true,
+      "mutation_length": 9.288666987051017e-05,
+      "num_date_confidence": [
+        2014.5098717888968,
+        2015.095921987573
+      ],
+      "numdate": 2014.9168585062973
+    },
+    "NODE_0000020": {
+      "branch_length": 0.0005629231689653208,
+      "clock_length": 0.0005629231689653208,
+      "date": "2015-06-19",
+      "date_inferred": true,
+      "mutation_length": 0.0007436585810893341,
+      "num_date_confidence": [
+        2015.2449968963733,
+        2015.6492338593707
+      ],
+      "numdate": 2015.4640944034732
+    },
+    "NODE_0000022": {
+      "branch_length": 9.590569351219588e-05,
+      "clock_length": 9.590569351219588e-05,
+      "date": "2014-09-30",
+      "date_inferred": true,
+      "mutation_length": 0.00018578770500064296,
+      "num_date_confidence": [
+        2014.586419427543,
+        2014.9877666578036
+      ],
+      "numdate": 2014.746729123292
+    },
+    "NODE_0000023": {
+      "branch_length": 0.00022736421321410856,
+      "clock_length": 0.00022736421321410856,
+      "date": "2014-12-20",
+      "date_inferred": true,
+      "mutation_length": 0.00037163492957576475,
+      "num_date_confidence": [
+        2014.8025089651026,
+        2015.0957983584644
+      ],
+      "numdate": 2014.9677572601026
+    },
+    "NODE_0000024": {
+      "branch_length": 0.0007335642030644914,
+      "clock_length": 0.0007335642030644914,
+      "date": "2015-09-06",
+      "date_inferred": true,
+      "mutation_length": 0.001115729060184727,
+      "num_date_confidence": [
+        2015.4368978783664,
+        2015.8382686959608
+      ],
+      "numdate": 2015.6808788492137
+    },
+    "NODE_0000025": {
+      "branch_length": 7.121954486043712e-05,
+      "clock_length": 7.121954486043712e-05,
+      "date": "2015-10-01",
+      "date_inferred": true,
+      "mutation_length": 9.289346449512286e-05,
+      "num_date_confidence": [
+        2015.5485172657845,
+        2015.9002190415617
+      ],
+      "numdate": 2015.7501136820947
+    },
+    "NODE_0000027": {
+      "branch_length": 6.962774670334071e-05,
+      "clock_length": 6.962774670334071e-05,
+      "date": "2015-10-26",
+      "date_inferred": true,
+      "mutation_length": 9.289259150354882e-05,
+      "num_date_confidence": [
+        2015.6103333737647,
+        2015.9562697553747
+      ],
+      "numdate": 2015.817801076283
+    },
+    "NODE_0000028": {
+      "branch_length": 0.0006339287398378218,
+      "clock_length": 0.0006339287398378218,
+      "date": "2016-06-07",
+      "date_inferred": true,
+      "mutation_length": 0.001022653078795179,
+      "num_date_confidence": [
+        2016.2248872502523,
+        2016.54679613698
+      ],
+      "numdate": 2016.434063795276
+    },
+    "NODE_0000029": {
+      "branch_length": 0.0001532499195812491,
+      "clock_length": 0.0001532499195812491,
+      "date": "2015-12-19",
+      "date_inferred": true,
+      "mutation_length": 0.00027874566854135064,
+      "num_date_confidence": [
+        2015.793810773787,
+        2016.1368251176614
+      ],
+      "numdate": 2015.9667803009052
+    },
+    "NODE_0000030": {
+      "branch_length": 0.0002016536386902825,
+      "clock_length": 0.0002016536386902825,
+      "date": "2016-02-29",
+      "date_inferred": true,
+      "mutation_length": 0.0003716854896051392,
+      "num_date_confidence": [
+        2016.0299857204143,
+        2016.4010561342307
+      ],
+      "numdate": 2016.1628143531013
+    },
+    "Nica1_16": {
+      "branch_length": 0.0006032635013606541,
+      "clock_length": 0.0006032635013606541,
+      "date": "2016-01-19",
+      "date_inferred": false,
+      "mutation_length": 0.0005575438024137128,
+      "num_date_confidence": [
+        2016.0505464480875,
+        2016.0505464480875
+      ],
+      "numdate": 2016.0505464480875,
+      "raw_date": "2016-01-19"
+    },
+    "PAN/CDC_259359_V1_V3/2015": {
+      "branch_length": 0.0005572373547746336,
+      "clock_length": 0.0005572373547746336,
+      "date": "2015-12-18",
+      "date_inferred": false,
+      "mutation_length": 0.000836618428465652,
+      "num_date_confidence": [
+        2015.9630136986302,
+        2015.9630136986302
+      ],
+      "numdate": 2015.9630136986302,
+      "raw_date": "2015-12-18"
+    },
+    "PRVABC59": {
+      "branch_length": 0.0011925329102010947,
+      "clock_length": 0.0011925329102010947,
+      "date": "2015-12-01",
+      "date_inferred": false,
+      "mutation_length": 0.002047318791385463,
+      "num_date_confidence": [
+        2015.9164383561645,
+        2015.9164383561645
+      ],
+      "numdate": 2015.9164383561645,
+      "raw_date": "2015-12-01"
+    },
+    "SG_018": {
+      "branch_length": 0.0005677764748959081,
+      "clock_length": 0.0005677764748959081,
+      "date": "2016-09-13",
+      "date_inferred": false,
+      "mutation_length": 0.0005578733968453984,
+      "num_date_confidence": [
+        2016.700819672131,
+        2016.700819672131
+      ],
+      "numdate": 2016.700819672131,
+      "raw_date": "2016-09-13"
+    },
+    "SG_027": {
+      "branch_length": 0.000314738223665751,
+      "clock_length": 0.000314738223665751,
+      "date": "2016-08-27",
+      "date_inferred": false,
+      "mutation_length": 0.0002788134326905489,
+      "num_date_confidence": [
+        2016.6543715846994,
+        2016.6543715846994
+      ],
+      "numdate": 2016.6543715846994,
+      "raw_date": "2016-08-27"
+    },
+    "SG_056": {
+      "branch_length": 0.000317548787543559,
+      "clock_length": 0.000317548787543559,
+      "date": "2016-08-28",
+      "date_inferred": false,
+      "mutation_length": 0.0002787541299338321,
+      "num_date_confidence": [
+        2016.6571038251366,
+        2016.6571038251366
+      ],
+      "numdate": 2016.6571038251366,
+      "raw_date": "2016-08-28"
+    },
+    "SG_074": {
+      "branch_length": 0.000317548787543559,
+      "clock_length": 0.000317548787543559,
+      "date": "2016-08-28",
+      "date_inferred": false,
+      "mutation_length": 1.3524641277029489e-21,
+      "num_date_confidence": [
+        2016.6571038251366,
+        2016.6571038251366
+      ],
+      "numdate": 2016.6571038251366,
+      "raw_date": "2016-08-28"
+    },
+    "SMGC_1": {
+      "branch_length": 0.0025859750959833366,
+      "clock_length": 0.0025859750959833366,
+      "date": "2016-02-14",
+      "date_inferred": false,
+      "mutation_length": 0.002513617375901256,
+      "num_date_confidence": [
+        2016.1215846994535,
+        2016.1215846994535
+      ],
+      "numdate": 2016.1215846994535,
+      "raw_date": "2016-02-14"
+    },
+    "Thailand/1610acTw": {
+      "branch_length": 0.0018528287121309592,
+      "clock_length": 0.0018528287121309592,
+      "date": "2016-10-01",
+      "date_inferred": false,
+      "mutation_length": 0.0026094004362511003,
+      "num_date_confidence": [
+        2016.75,
+        2016.75
+      ],
+      "numdate": 2016.75,
+      "raw_date": "2016-10-01"
+    },
+    "USA/2016/FL022": {
+      "branch_length": 0.00040446809803953987,
+      "clock_length": 0.00040446809803953987,
+      "date": "2016-07-22",
+      "date_inferred": false,
+      "mutation_length": 0.000651001033987451,
+      "num_date_confidence": [
+        2016.5560109289618,
+        2016.5560109289618
+      ],
+      "numdate": 2016.5560109289618,
+      "raw_date": "2016-07-22"
+    },
+    "USA/2016/FLUR022": {
+      "branch_length": 0.00023786547158697637,
+      "clock_length": 0.00023786547158697637,
+      "date": "2016-08-31",
+      "date_inferred": false,
+      "mutation_length": 0.00037166479935464954,
+      "num_date_confidence": [
+        2016.6653005464482,
+        2016.6653005464482
+      ],
+      "numdate": 2016.6653005464482,
+      "raw_date": "2016-08-31"
+    },
+    "USA/2016/FLWB042": {
+      "branch_length": 0.0005899653139769794,
+      "clock_length": 0.0005899653139769794,
+      "date": "2016-09-26",
+      "date_inferred": false,
+      "mutation_length": 0.00018783722225789937,
+      "num_date_confidence": [
+        2016.7363387978141,
+        2016.7363387978141
+      ],
+      "numdate": 2016.7363387978141,
+      "raw_date": "2016-09-26"
+    },
+    "V8375": {
+      "branch_length": 0.0003807630944230398,
+      "clock_length": 0.0003807630944230398,
+      "date": "2015-11-01",
+      "date_inferred": false,
+      "mutation_length": 0.0008374409546784724,
+      "num_date_confidence": [
+        2015.8342465753424,
+        2015.8342465753424
+      ],
+      "numdate": 2015.8342465753424,
+      "raw_date": "2015-11-01"
+    },
+    "VEN/UF_1/2016": {
+      "branch_length": 0.0005618927935859431,
+      "clock_length": 0.0005618927935859431,
+      "date": "2016-03-25",
+      "date_inferred": false,
+      "mutation_length": 0.0006505883948754745,
+      "num_date_confidence": [
+        2016.23087431694,
+        2016.23087431694
+      ],
+      "numdate": 2016.23087431694,
+      "raw_date": "2016-03-25"
+    }
+  }
+}

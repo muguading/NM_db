@@ -1,0 +1,600 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Grapetree 最大似然树</title>
+    <style>
+      :root {
+        --bg: #f3f6fa;
+        --paper: #ffffff;
+        --ink: #17233a;
+        --muted: #64748b;
+        --line: #d8e0eb;
+        --accent: #17233a;
+        --teal: #006a61;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        color: var(--ink);
+        background: var(--bg);
+        font-family: "Source Sans 3", "PingFang SC", "Microsoft YaHei", sans-serif;
+      }
+      .tree-shell {
+        display: grid;
+        grid-template-rows: auto minmax(0, 1fr);
+        min-height: 100vh;
+      }
+      .tree-topbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        padding: 16px 22px;
+        border-bottom: 1px solid var(--line);
+        background: var(--paper);
+      }
+      .tree-title { display: grid; gap: 3px; min-width: 0; }
+      .tree-title span {
+        color: var(--muted);
+        font-size: 0.78rem;
+        font-weight: 800;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+      }
+      .tree-title h1 {
+        margin: 0;
+        font-size: 1.25rem;
+        line-height: 1.2;
+      }
+      .tree-params {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 3px;
+      }
+      .tree-params b {
+        display: inline-flex;
+        align-items: center;
+        min-height: 22px;
+        padding: 0 8px;
+        border: 1px solid #dbe4ef;
+        border-radius: 999px;
+        color: #334155;
+        background: #f8fafc;
+        font-size: 0.72rem;
+        font-weight: 850;
+      }
+      .tree-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+      .tree-actions a,
+      .tree-actions button {
+        display: inline-flex;
+        align-items: center;
+        min-height: 36px;
+        padding: 0 12px;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        color: var(--ink);
+        background: #fff;
+        text-decoration: none;
+        font-size: 0.86rem;
+        font-weight: 800;
+        font-family: inherit;
+        cursor: pointer;
+      }
+      .tree-actions a.primary,
+      .tree-actions button.primary {
+        color: #fff;
+        background: var(--accent);
+        border-color: var(--accent);
+      }
+      .tree-actions a.return-link {
+        color: #405d84;
+        background: #f3f7fc;
+      }
+      .tree-workbench {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 260px;
+        gap: 14px;
+        height: calc(100vh - 105px);
+        min-height: 0;
+        padding: 14px;
+        overflow: hidden;
+      }
+      .tree-card {
+        min-width: 0;
+        min-height: 0;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: var(--paper);
+        overflow: hidden;
+      }
+      .tree-canvas-wrap {
+        height: 100%;
+        overflow: auto;
+      }
+      svg { display: block; min-width: 100%; }
+      .branch { fill: none; stroke: #334155; stroke-width: 1.6; }
+      .leaf-dot { fill: var(--teal); stroke: #fff; stroke-width: 2; }
+      .leaf-label {
+        fill: var(--ink);
+        font-size: 12px;
+        font-weight: 700;
+      }
+      .leaf-guide {
+        stroke: #c6d0dd;
+        stroke-width: 1.4;
+        stroke-dasharray: 5 6;
+      }
+      .leaf-annotation {
+        stroke: #ffffff;
+        stroke-width: 1;
+        shape-rendering: crispEdges;
+      }
+      .annotation-head {
+        fill: var(--muted);
+        font-size: 10px;
+        font-weight: 850;
+      }
+      .axis-label {
+        fill: var(--muted);
+        font-size: 11px;
+      }
+      .tree-side {
+        display: grid;
+        grid-template-rows: auto minmax(0, 1fr);
+        height: 100%;
+        min-height: 0;
+      }
+      .tree-side-head {
+        padding: 14px;
+        border-bottom: 1px solid var(--line);
+      }
+      .tree-side-head strong { display: block; }
+      .tree-side-head span {
+        color: var(--muted);
+        font-size: 0.84rem;
+      }
+      .typing-summary {
+        display: grid;
+        align-content: start;
+        gap: 10px;
+        min-height: 0;
+        padding: 12px;
+        overflow: auto;
+        overscroll-behavior: contain;
+      }
+      .legend-group {
+        display: grid;
+        gap: 8px;
+        padding: 10px;
+        border: 1px solid #e2e8f0;
+        border-radius: 8px;
+        background: #f8fafc;
+      }
+      .legend-group strong {
+        color: var(--ink);
+        font-size: 0.84rem;
+      }
+      .legend-row {
+        display: grid;
+        grid-template-columns: 18px minmax(0, 1fr) auto;
+        gap: 8px;
+        align-items: center;
+      }
+      .legend-swatch {
+        width: 18px;
+        height: 18px;
+        border: 1px solid rgba(23, 35, 58, 0.18);
+        border-radius: 3px;
+      }
+      .legend-row span {
+        min-width: 0;
+        color: var(--ink);
+        font-size: 0.78rem;
+        font-weight: 800;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .legend-row b {
+        color: var(--muted);
+        font-size: 0.76rem;
+      }
+      .empty {
+        padding: 24px;
+        color: var(--muted);
+      }
+      @media (max-width: 980px) {
+        .tree-workbench { grid-template-columns: 1fr; height: auto; overflow: visible; }
+        .tree-canvas-wrap { height: 68vh; }
+        .tree-side { max-height: 42vh; }
+      }
+    </style>
+  </head>
+  <body>
+    <main class="tree-shell">
+      <header class="tree-topbar">
+        <div class="tree-title">
+          <span>Grapetree · Maximum Likelihood</span>
+          <h1>{{ result.label or (result.mode == "locus" and "Locus 最大似然树" or "全基因组最大似然树") }}</h1>
+          <span>{{ result.sample_count }} samples{% if result.locus %} · locus: {{ result.locus }}{% endif %}</span>
+          <div class="tree-params" aria-label="建树参数">
+            <b>模型 {{ (result.parameters or {}).get("model", "GTR+G") }}</b>
+            <b>Bootstrap {{ (result.parameters or {}).get("bootstrap", 0) or "不计算" }}</b>
+            <b>线程 {{ (result.parameters or {}).get("threads", "AUTO") }}</b>
+            {% if (result.parameters or {}).get("seed") %}<b>Seed {{ (result.parameters or {}).get("seed") }}</b>{% endif %}
+          </div>
+          {% if result.note %}<span>{{ result.note }}</span>{% endif %}
+        </div>
+        <div class="tree-actions">
+          <a class="return-link" href="{{ return_url }}">返回数据库</a>
+          <button id="export-tree-svg" type="button">导出 SVG</button>
+          <button id="export-tree-png" type="button">导出 PNG</button>
+          <a class="primary" href="{{ newick_url }}">下载 Newick</a>
+          <a href="{{ metadata_url }}">下载元数据</a>
+        </div>
+      </header>
+      <section class="tree-workbench">
+        <section class="tree-card tree-canvas-wrap">
+          <svg id="tree-svg" role="img" aria-label="最大似然树"></svg>
+        </section>
+        <aside class="tree-card tree-side">
+          <div class="tree-side-head">
+            <strong>图例</strong>
+            <span>树右侧色块依次为 ST、血清型、来源</span>
+          </div>
+          <div id="typing-summary" class="typing-summary"></div>
+        </aside>
+      </section>
+    </main>
+    <script>
+      const NEWICK = {{ newick_json | safe }};
+      const METADATA = {{ metadata_json | safe }};
+      const EXPORT_BASENAME = {{ (result.label or result.tree_id or "grapetree_ml_tree") | tojson }};
+      const ANNOTATION_COLUMNS = [
+        { key: "mlst_st", label: "ST" },
+        { key: "serotype", label: "血清型" },
+        { key: "source", label: "来源" },
+      ];
+      const COLOR_PALETTE = [
+        "#0072B2", "#E69F00", "#009E73", "#CC79A7", "#56B4E9",
+        "#D55E00", "#6F4E7C", "#8A9A5B", "#5D6D7E", "#B08D57",
+      ];
+      const EMPTY_COLOR = "#edf1f5";
+
+      function parseNewick(text) {
+        const source = String(text || "").trim();
+        let index = 0;
+        function readUntil(stops) {
+          let value = "";
+          while (index < source.length && !stops.includes(source[index])) value += source[index++];
+          return value.trim().replace(/^['"]|['"]$/g, "");
+        }
+        function readLength() {
+          if (source[index] !== ":") return 0;
+          index += 1;
+          const value = readUntil([",", ")", ";"]);
+          return Number(value) || 0;
+        }
+        function parseNode() {
+          const node = { name: "", length: 0, children: [] };
+          if (source[index] === "(") {
+            index += 1;
+            while (index < source.length && source[index] !== ")") {
+              node.children.push(parseNode());
+              if (source[index] === ",") index += 1;
+            }
+            if (source[index] === ")") index += 1;
+            node.name = readUntil([":", ",", ")", ";"]);
+            node.length = readLength();
+          } else {
+            node.name = readUntil([":", ",", ")", ";"]);
+            node.length = readLength();
+          }
+          return node;
+        }
+        return source ? parseNode() : { name: "", length: 0, children: [] };
+      }
+
+      function layoutTree(root) {
+        const leaves = [];
+        function visit(node, depth, distance) {
+          node.depth = depth;
+          node.distance = distance;
+          if (!node.children.length) {
+            node.y = leaves.length * 30 + 34;
+            leaves.push(node);
+          } else {
+            node.children.forEach((child) => visit(child, depth + 1, distance + (child.length || 0)));
+            node.y = node.children.reduce((sum, child) => sum + child.y, 0) / node.children.length;
+          }
+        }
+        visit(root, 0, 0);
+        const maxDistance = Math.max(...leaves.map((item) => item.distance), 0);
+        const maxDepth = Math.max(...leaves.map((item) => item.depth), 1);
+        const useDistance = maxDistance > 0;
+        return { leaves, maxValue: useDistance ? maxDistance : maxDepth, maxDepth, useDistance };
+      }
+
+      function renderTree() {
+        const root = parseNewick(NEWICK);
+        const { leaves, maxValue, maxDepth, useDistance } = layoutTree(root);
+        const metaByTreeId = new Map((METADATA || []).map((item) => [item.tree_id || item.sample, item]));
+        const colorMaps = buildColorMaps();
+        const svg = document.getElementById("tree-svg");
+        if (!leaves.length) {
+          svg.outerHTML = '<div class="empty">没有可展示的 Newick 树。</div>';
+          return;
+        }
+        const canvas = svg.closest(".tree-canvas-wrap");
+        const availableWidth = Math.max(760, canvas?.clientWidth || 760);
+        const availableHeight = Math.max(520, window.innerHeight - 128);
+        const rowHeight = Math.min(34, Math.max(22, Math.floor((availableHeight - 80) / Math.max(leaves.length, 1))));
+        const rectangularHeight = Math.max(220, leaves.length * rowHeight + 70);
+        const shouldUseCircular = rectangularHeight > availableHeight || leaves.length > 36;
+        if (shouldUseCircular) {
+          renderCircularTree(root, leaves, { maxValue, maxDepth, useDistance, metaByTreeId, colorMaps, svg, availableWidth, availableHeight });
+          return;
+        }
+        renderRectangularTree(root, leaves, { maxValue, maxDepth, useDistance, metaByTreeId, colorMaps, svg, availableWidth, rowHeight });
+      }
+
+      function renderRectangularTree(root, leaves, context) {
+        const { maxValue, maxDepth, useDistance, metaByTreeId, colorMaps, svg, availableWidth, rowHeight } = context;
+        leaves.forEach((node, index) => { node.y = index * rowHeight + 34; });
+        refreshInternalY(root);
+        const longestLabelWidth = Math.max(...leaves.map((node) => String(node.name || "").length * 7.2), 160);
+        const labelWidth = Math.max(260, longestLabelWidth + 110);
+        const width = Math.max(availableWidth, 560 + labelWidth);
+        const height = Math.max(220, leaves.length * rowHeight + 70);
+        const left = 32;
+        const top = 24;
+        const treeWidth = Math.max(280, width - labelWidth - left - 48);
+        const labelColumnX = left + treeWidth + 18;
+        const matrixX = Math.ceil(labelColumnX + longestLabelWidth + 18);
+        const matrixTop = top + 6;
+        const square = 18;
+        const columnGap = 5;
+        function x(node) {
+          return left + branchRatio(node, { maxValue, maxDepth, useDistance }) * treeWidth;
+        }
+        const parts = [`<svg id="tree-svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="最大似然树">`];
+        ANNOTATION_COLUMNS.forEach((column, index) => {
+          const xPos = matrixX + index * (square + columnGap);
+          parts.push(`<text class="annotation-head" x="${xPos + square / 2}" y="${matrixTop}" text-anchor="middle">${escapeHtml(column.label)}</text>`);
+        });
+        function draw(node) {
+          node.children.forEach((child) => {
+            parts.push(`<path class="branch" d="M${x(node)},${node.y + top} V${child.y + top} H${x(child)}"></path>`);
+            draw(child);
+          });
+          if (!node.children.length) {
+            const meta = metaByTreeId.get(node.name) || {};
+            const y = node.y + top;
+            parts.push(`<circle class="leaf-dot" cx="${x(node)}" cy="${node.y + top}" r="5"></circle>`);
+            parts.push(`<line class="leaf-guide" x1="${x(node) + 7}" y1="${y}" x2="${labelColumnX - 10}" y2="${y}"></line>`);
+            parts.push(`<text class="leaf-label" x="${labelColumnX}" y="${y + 4}">${escapeHtml(node.name)}</text>`);
+            ANNOTATION_COLUMNS.forEach((column, index) => {
+              const value = annotationValue(meta, column.key);
+              const color = colorFor(column.key, value, colorMaps);
+              const xPos = matrixX + index * (square + columnGap);
+              parts.push(`<rect class="leaf-annotation" x="${xPos}" y="${y - square / 2}" width="${square}" height="${square}" fill="${color}"></rect>`);
+            });
+          }
+        }
+        draw(root);
+        parts.push(`<text class="axis-label" x="${left}" y="${height - 18}">${useDistance ? "balanced branch length scale" : "topology scaled"}</text>`);
+        parts.push("</svg>");
+        svg.outerHTML = parts.join("");
+      }
+
+      function renderCircularTree(root, leaves, context) {
+        const { maxValue, maxDepth, useDistance, metaByTreeId, colorMaps, svg, availableWidth, availableHeight } = context;
+        const longestLabelWidth = Math.max(...leaves.map((node) => String(node.name || "").length * 7.2), 160);
+        const width = Math.max(availableWidth, longestLabelWidth * 2 + 620);
+        const height = Math.max(availableHeight, 680);
+        const centerX = width / 2;
+        const centerY = height / 2;
+        const radius = Math.max(150, Math.min(width, height) / 2 - 150);
+        const square = 14;
+        const columnGap = 4;
+        leaves.forEach((node, index) => {
+          node.angle = -Math.PI / 2 + (index / Math.max(leaves.length, 1)) * Math.PI * 2;
+        });
+        function resolveAngles(node) {
+          if (!node.children.length) return node.angle;
+          node.angle = node.children.reduce((sum, child) => sum + resolveAngles(child), 0) / node.children.length;
+          return node.angle;
+        }
+        resolveAngles(root);
+        function point(node, extra = 0) {
+          const r = branchRatio(node, { maxValue, maxDepth, useDistance }) * radius + extra;
+          return {
+            x: centerX + Math.cos(node.angle) * r,
+            y: centerY + Math.sin(node.angle) * r,
+          };
+        }
+        const parts = [`<svg id="tree-svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="圆形最大似然树">`];
+        function draw(node) {
+          node.children.forEach((child) => {
+            const a = point(node);
+            const b = point(child);
+            parts.push(`<path class="branch" d="M${a.x},${a.y} L${b.x},${b.y}"></path>`);
+            draw(child);
+          });
+          if (!node.children.length) {
+            const meta = metaByTreeId.get(node.name) || {};
+            const end = point(node);
+            const outward = point(node, 18);
+            const rightSide = Math.cos(node.angle) >= 0;
+            const matrixX = rightSide ? outward.x + 6 : outward.x - (ANNOTATION_COLUMNS.length * (square + columnGap)) - 6;
+            const labelX = rightSide ? matrixX + ANNOTATION_COLUMNS.length * (square + columnGap) + 8 : matrixX - 8;
+            const labelAnchor = rightSide ? "start" : "end";
+            parts.push(`<circle class="leaf-dot" cx="${end.x}" cy="${end.y}" r="4"></circle>`);
+            parts.push(`<line class="leaf-guide" x1="${end.x}" y1="${end.y}" x2="${outward.x}" y2="${outward.y}"></line>`);
+            ANNOTATION_COLUMNS.forEach((column, index) => {
+              const value = annotationValue(meta, column.key);
+              const color = colorFor(column.key, value, colorMaps);
+              const xPos = matrixX + index * (square + columnGap);
+              parts.push(`<rect class="leaf-annotation" x="${xPos}" y="${outward.y - square / 2}" width="${square}" height="${square}" fill="${color}"></rect>`);
+            });
+            parts.push(`<text class="leaf-label" x="${labelX}" y="${outward.y + 4}" text-anchor="${labelAnchor}">${escapeHtml(node.name)}</text>`);
+          }
+        }
+        draw(root);
+        parts.push(`<text class="axis-label" x="18" y="${height - 18}">${useDistance ? "circular balanced branch length scale" : "circular topology scale"}</text>`);
+        parts.push("</svg>");
+        svg.outerHTML = parts.join("");
+      }
+
+      function branchRatio(node, scale) {
+        const { maxValue, maxDepth, useDistance } = scale;
+        if (!useDistance) return node.depth / Math.max(maxDepth, 1);
+        const distanceRatio = node.distance / Math.max(maxValue, 1);
+        const topologyRatio = node.depth / Math.max(maxDepth, 1);
+        return distanceRatio * 0.7 + topologyRatio * 0.3;
+      }
+
+      function refreshInternalY(node) {
+        if (!node.children.length) return node.y;
+        node.y = node.children.reduce((sum, child) => sum + refreshInternalY(child), 0) / node.children.length;
+        return node.y;
+      }
+
+      function renderMetadata() {
+        const target = document.getElementById("typing-summary");
+        const colorMaps = buildColorMaps();
+        target.innerHTML = ANNOTATION_COLUMNS.map((column) => renderLegendGroup(column, colorMaps[column.key])).join("");
+      }
+
+      function annotationValue(item, key) {
+        const value = String((item || {})[key] || "").trim();
+        return value || "未填写";
+      }
+
+      function buildColorMaps() {
+        return Object.fromEntries(ANNOTATION_COLUMNS.map((column) => {
+          const counts = new Map();
+          (METADATA || []).forEach((item) => {
+            const value = annotationValue(item, column.key);
+            counts.set(value, (counts.get(value) || 0) + 1);
+          });
+          const entries = Array.from(counts.entries())
+            .map(([value, count]) => ({ value, count }))
+            .sort((a, b) => b.count - a.count || a.value.localeCompare(b.value, "zh-Hans-CN"));
+          const map = new Map(entries.map((entry, index) => [
+            entry.value,
+            {
+              ...entry,
+              color: entry.value === "未填写" ? EMPTY_COLOR : COLOR_PALETTE[index % COLOR_PALETTE.length],
+            },
+          ]));
+          return [column.key, map];
+        }));
+      }
+
+      function colorFor(key, value, colorMaps) {
+        return colorMaps[key]?.get(value)?.color || EMPTY_COLOR;
+      }
+
+      function formatAnnotationLabel(key, value) {
+        if (key === "mlst_st" && value !== "未填写") return `ST${value}`;
+        return value;
+      }
+
+      function renderLegendGroup(column, map) {
+        const rows = Array.from((map || new Map()).values());
+        return `
+          <article class="legend-group">
+            <strong>${escapeHtml(column.label)}</strong>
+            ${rows.slice(0, 12).map((row) => `
+              <div class="legend-row">
+                <i class="legend-swatch" style="background:${row.color}"></i>
+                <span>${escapeHtml(formatAnnotationLabel(column.key, row.value))}</span>
+                <b>${row.count}</b>
+              </div>
+            `).join("") || `<div class="legend-row"><i class="legend-swatch" style="background:${EMPTY_COLOR}"></i><span>暂无</span><b>0</b></div>`}
+          </article>
+        `;
+      }
+
+      function bindExportActions() {
+        document.getElementById("export-tree-svg")?.addEventListener("click", () => {
+          const svgText = serializeTreeSvg();
+          downloadBlob(new Blob([svgText], { type: "image/svg+xml;charset=utf-8" }), `${safeFilename(EXPORT_BASENAME)}.svg`);
+        });
+        document.getElementById("export-tree-png")?.addEventListener("click", exportTreePng);
+      }
+
+      function serializeTreeSvg() {
+        const source = document.getElementById("tree-svg");
+        if (!source || source.tagName.toLowerCase() !== "svg") throw new Error("当前没有可导出的树图");
+        const clone = source.cloneNode(true);
+        clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+        const style = document.createElementNS("http://www.w3.org/2000/svg", "style");
+        style.textContent = `
+          .branch{fill:none;stroke:#334155;stroke-width:1.6}
+          .leaf-dot{fill:#006a61;stroke:#fff;stroke-width:2}
+          .leaf-label{fill:#17233a;font-family:Source Sans 3,PingFang SC,Microsoft YaHei,sans-serif;font-size:12px;font-weight:700}
+          .leaf-guide{stroke:#c6d0dd;stroke-width:1.4;stroke-dasharray:5 6}
+          .leaf-annotation{stroke:#fff;stroke-width:1;shape-rendering:crispEdges}
+          .annotation-head{fill:#64748b;font-family:Source Sans 3,PingFang SC,Microsoft YaHei,sans-serif;font-size:10px;font-weight:850}
+          .axis-label{fill:#64748b;font-family:Source Sans 3,PingFang SC,Microsoft YaHei,sans-serif;font-size:11px}
+        `;
+        clone.insertBefore(style, clone.firstChild);
+        return new XMLSerializer().serializeToString(clone);
+      }
+
+      function exportTreePng() {
+        const svgText = serializeTreeSvg();
+        const image = new Image();
+        const url = URL.createObjectURL(new Blob([svgText], { type: "image/svg+xml;charset=utf-8" }));
+        image.onload = () => {
+          const canvas = document.createElement("canvas");
+          canvas.width = image.naturalWidth || image.width;
+          canvas.height = image.naturalHeight || image.height;
+          const context = canvas.getContext("2d");
+          context.fillStyle = "#ffffff";
+          context.fillRect(0, 0, canvas.width, canvas.height);
+          context.drawImage(image, 0, 0);
+          URL.revokeObjectURL(url);
+          canvas.toBlob((blob) => {
+            if (blob) downloadBlob(blob, `${safeFilename(EXPORT_BASENAME)}.png`);
+          }, "image/png");
+        };
+        image.onerror = () => URL.revokeObjectURL(url);
+        image.src = url;
+      }
+
+      function downloadBlob(blob, filename) {
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+
+      function safeFilename(value) {
+        return String(value || "grapetree_ml_tree").trim().replace(/[\\/:*?"<>|\s]+/g, "_").replace(/^_+|_+$/g, "") || "grapetree_ml_tree";
+      }
+
+      function escapeHtml(value) {
+        return String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]));
+      }
+
+      renderTree();
+      renderMetadata();
+      bindExportActions();
+      let resizeTimer = 0;
+      window.addEventListener("resize", () => {
+        window.clearTimeout(resizeTimer);
+        resizeTimer = window.setTimeout(renderTree, 120);
+      });
+    </script>
+  </body>
+</html>

@@ -1,0 +1,32 @@
+name: nm_fasta_pipeline
+channels:
+  - conda-forge
+  - bioconda
+  - defaults
+dependencies:
+  - python=3.10
+  - pip
+  - pandas
+  - numpy
+  - biopython
+  - openpyxl
+  - seqkit
+  - prokka
+  - samtools
+  - bedtools
+  - abricate
+  - kraken2
+  - mlst
+  - mummer
+  - staramr
+  - diamond
+  - minimap2
+  - bwa
+  - mosdepth
+  - bcftools
+  - blast
+  - barrnap
+  - aragorn
+  - prodigal
+  - perl
+  - perl-bioperl

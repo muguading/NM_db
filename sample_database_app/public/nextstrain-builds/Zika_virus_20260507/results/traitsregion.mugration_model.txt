@@ -1,0 +1,29 @@
+Map from character to field name
+A:	North America
+B:	Oceania
+C:	South America
+D:	Southeast Asia
+E:	?
+
+
+Substitution rate (mu): 107.198808
+
+Equilibrium frequencies (pi_i):
+  A: 0.3448
+  B: 0.2311
+  C: 0.2331
+  D: 0.191
+
+Symmetrized rates from j->i (W_ij):
+	A	B	C	D
+  A	0	0.7631	2.9128	0.7441
+  B	0.7631	0	1.0997	1.4431
+  C	2.9128	1.0997	0	0.7445
+  D	0.7441	1.4431	0.7445	0
+
+Actual rates from j->i (Q_ij):
+	A	B	C	D
+  A	0	0.2631	1.0044	0.2566
+  B	0.1764	0	0.2542	0.3335
+  C	0.679	0.2563	0	0.1735
+  D	0.1421	0.2756	0.1422	0

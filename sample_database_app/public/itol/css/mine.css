@@ -1,0 +1,27 @@
+.btn-control:not(:disabled):not(.disabled).active {
+    
+    background: #1677ff ;
+    /* background: #fff ; */
+    color: #fff;
+    border-radius: 6px;
+    /* background: #eeeeff linear-gradient(180deg, #2727e0, #eeeeff) repeat-x; */
+    box-shadow: 0 0 6px #7db0f7 inset, 0 0 0px #ff1515;
+
+}
+
+.btn-control {
+    background: #eee;
+    /* border: 1px solid #ccc; */
+    border-bottom: 0px;
+    /* background: rgba(235, 229, 229, 0.8); */
+    color: black;
+}
+.optionLabel{
+    width: auto;
+}
+.width100{
+    width: 100%;
+}
+/* .asdf{
+    background: #fff;
+} */

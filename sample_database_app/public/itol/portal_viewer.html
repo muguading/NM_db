@@ -1,0 +1,738 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>iTOL Viewer</title>
+  <link rel="stylesheet" href="./css/bootstrap.min.css">
+  <link rel="stylesheet" href="./css/itol.css">
+  <link rel="stylesheet" href="./css/itol6.css">
+  <link rel="stylesheet" href="./css/itol_viewer6.css">
+  <script src="./js/jquery-3.5.1.min.js"></script>
+  <script src="./js/biojs-io-newick.min.js"></script>
+  <style>
+    :root {
+      --itol-paper: #ffffff;
+      --itol-line: rgba(48, 61, 82, 0.12);
+      --itol-line-strong: rgba(48, 61, 82, 0.2);
+      --itol-ink: #243042;
+      --itol-muted: #667489;
+      --itol-accent: #3b6ca8;
+      --itol-soft: #f5f8fb;
+      --itol-chip: #edf3fa;
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      font-family: "Source Sans 3", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+      background: linear-gradient(180deg, #f6f8fb 0%, #eef3f7 100%);
+      color: var(--itol-ink);
+    }
+
+    .itol-shell {
+      display: grid;
+      grid-template-rows: auto 1fr;
+      width: 100%;
+      height: 100%;
+    }
+
+    .itol-topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 12px 18px;
+      border-bottom: 1px solid var(--itol-line);
+      background: rgba(255, 255, 255, 0.92);
+      backdrop-filter: blur(10px);
+    }
+
+    .itol-brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .itol-brand img {
+      height: 24px;
+      width: auto;
+    }
+
+    .itol-brand-text {
+      min-width: 0;
+    }
+
+    .itol-brand-text strong {
+      display: block;
+      font-size: 0.96rem;
+      line-height: 1.1;
+    }
+
+    .itol-brand-text span {
+      display: block;
+      color: var(--itol-muted);
+      font-size: 0.78rem;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .itol-toolbar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+    }
+
+    .itol-toolbar button {
+      height: 34px;
+      padding: 0 12px;
+      border: 1px solid var(--itol-line);
+      border-radius: 10px;
+      background: var(--itol-paper);
+      color: var(--itol-ink);
+      font: inherit;
+      cursor: pointer;
+    }
+
+    .itol-toolbar button:hover {
+      border-color: var(--itol-line-strong);
+      color: var(--itol-accent);
+    }
+
+    .itol-stage {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 280px;
+      gap: 16px;
+      padding: 16px;
+      min-height: 0;
+    }
+
+    .itol-canvas-card,
+    .itol-side-card {
+      min-height: 0;
+      border: 1px solid var(--itol-line);
+      border-radius: 18px;
+      background: rgba(255, 255, 255, 0.94);
+      box-shadow: 0 18px 48px rgba(38, 56, 84, 0.08);
+    }
+
+    .itol-canvas-card {
+      display: grid;
+      grid-template-rows: auto 1fr;
+      overflow: hidden;
+    }
+
+    .itol-canvas-meta {
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+      align-items: center;
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--itol-line);
+      background: linear-gradient(180deg, rgba(247, 250, 253, 0.94), rgba(255, 255, 255, 0.98));
+    }
+
+    .itol-chip {
+      display: inline-flex;
+      align-items: center;
+      min-height: 30px;
+      padding: 0 10px;
+      border-radius: 999px;
+      background: var(--itol-chip);
+      border: 1px solid rgba(59, 108, 168, 0.12);
+      color: var(--itol-ink);
+      font-size: 0.78rem;
+      font-weight: 700;
+    }
+
+    .itol-canvas-wrap {
+      position: relative;
+      overflow: auto;
+      cursor: grab;
+      background:
+        radial-gradient(circle at top right, rgba(93, 136, 196, 0.08), transparent 28%),
+        linear-gradient(180deg, rgba(249, 251, 253, 0.98), rgba(244, 248, 252, 0.98));
+    }
+
+    .itol-canvas-wrap.is-dragging {
+      cursor: grabbing;
+    }
+
+    .itol-svg {
+      display: block;
+      min-width: 100%;
+      height: auto;
+    }
+
+    .itol-tree-line {
+      fill: none;
+      stroke: #5b6f8d;
+      stroke-width: 1.25;
+      vector-effect: non-scaling-stroke;
+    }
+
+    .itol-leaf-label,
+    .itol-internal-label {
+      font-family: "Source Sans 3", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+      fill: var(--itol-ink);
+      dominant-baseline: middle;
+    }
+
+    .itol-leaf-label {
+      font-size: 12px;
+    }
+
+    .itol-internal-label {
+      font-size: 10px;
+      fill: var(--itol-muted);
+    }
+
+    .itol-leaf-dot {
+      stroke: rgba(36, 48, 66, 0.12);
+      stroke-width: 1;
+    }
+
+    .itol-side-card {
+      display: grid;
+      grid-template-rows: auto 1fr;
+      overflow: hidden;
+    }
+
+    .itol-side-head {
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--itol-line);
+    }
+
+    .itol-side-head h3 {
+      margin: 0;
+      font-size: 0.94rem;
+    }
+
+    .itol-side-head p {
+      margin: 6px 0 0;
+      font-size: 0.8rem;
+      line-height: 1.5;
+      color: var(--itol-muted);
+    }
+
+    .itol-side-body {
+      padding: 12px;
+      overflow: auto;
+      display: grid;
+      align-content: start;
+      gap: 10px;
+    }
+
+    .itol-legend-empty,
+    .itol-empty {
+      padding: 16px;
+      color: var(--itol-muted);
+      font-size: 0.85rem;
+      line-height: 1.6;
+    }
+
+    .itol-legend-item {
+      display: grid;
+      grid-template-columns: 16px minmax(0, 1fr) auto;
+      gap: 10px;
+      align-items: center;
+      padding: 10px 12px;
+      border: 1px solid var(--itol-line);
+      border-radius: 14px;
+      background: rgba(250, 252, 255, 0.92);
+    }
+
+    .itol-legend-swatch {
+      width: 12px;
+      height: 12px;
+      border-radius: 999px;
+      border: 1px solid rgba(36, 48, 66, 0.12);
+    }
+
+    .itol-legend-label {
+      min-width: 0;
+      font-weight: 700;
+      font-size: 0.82rem;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .itol-legend-count {
+      color: var(--itol-muted);
+      font-size: 0.76rem;
+    }
+
+    @media (max-width: 1100px) {
+      .itol-stage {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="itol-shell">
+    <header class="itol-topbar">
+      <div class="itol-brand">
+        <img src="./images/itol_logo.png" alt="iTOL">
+        <div class="itol-brand-text">
+          <strong>Interactive Tree Of Life</strong>
+          <span id="viewerTitle">核心系统发育树</span>
+        </div>
+      </div>
+      <div class="itol-toolbar">
+        <button type="button" id="zoomInBtn">放大</button>
+        <button type="button" id="zoomOutBtn">缩小</button>
+        <button type="button" id="resetViewBtn">重置视图</button>
+        <button type="button" id="exportSvgBtn">导出 SVG</button>
+      </div>
+    </header>
+    <main class="itol-stage">
+      <section class="itol-canvas-card">
+        <div class="itol-canvas-meta">
+          <span class="itol-chip" id="leafCountChip">叶节点 --</span>
+          <span class="itol-chip" id="branchCountChip">分支 --</span>
+          <span class="itol-chip" id="metadataChip">着色: 无</span>
+        </div>
+        <div class="itol-canvas-wrap" id="canvasWrap">
+          <div class="itol-empty" id="emptyState">尚未载入系统发育树。</div>
+        </div>
+      </section>
+      <aside class="itol-side-card">
+        <div class="itol-side-head">
+          <h3>Metadata 图例</h3>
+          <p>优先使用传入的 metadata 字段着色。当前默认支持按 ST 或其它分类字段渲染叶节点。</p>
+        </div>
+        <div class="itol-side-body" id="legendPane">
+          <div class="itol-legend-empty">当前没有可展示的 metadata 图例。</div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <script>
+    const viewerState = {
+      scale: 1,
+      storageKey: null,
+      title: "核心系统发育树",
+      treeText: "",
+      treeData: null,
+      treeInfo: null,
+      metadataText: "",
+      metadataCategory: "",
+      lastPayload: null,
+    };
+
+    function getQueryParam(name) {
+      try {
+        return new URLSearchParams(window.location.search || "").get(name);
+      } catch (_error) {
+        return null;
+      }
+    }
+
+    function parseMetadataText(text) {
+      const trimmed = String(text || "").trim();
+      if (!trimmed) return { headers: [], rows: [] };
+      const lines = trimmed.split(/\r?\n/).filter(Boolean);
+      if (!lines.length) return { headers: [], rows: [] };
+      const headers = lines[0].split("\t").map((item) => String(item || "").trim());
+      const rows = lines.slice(1).map((line) => {
+        const cells = line.split("\t");
+        const item = {};
+        headers.forEach((header, index) => {
+          item[header] = String(cells[index] || "").trim();
+        });
+        return item;
+      });
+      return { headers, rows };
+    }
+
+    function buildMetadataMap(metadataText) {
+      const parsed = parseMetadataText(metadataText);
+      const map = new Map();
+      parsed.rows.forEach((row) => {
+        const id = String(row.ID || row.id || row.Id || "").trim();
+        if (!id) return;
+        map.set(id, row);
+      });
+      return { headers: parsed.headers, map };
+    }
+
+    function hashString(input) {
+      let hash = 0;
+      const text = String(input || "");
+      for (let index = 0; index < text.length; index += 1) {
+        hash = ((hash << 5) - hash) + text.charCodeAt(index);
+        hash |= 0;
+      }
+      return Math.abs(hash);
+    }
+
+    function colorForValue(value) {
+      const hue = hashString(value) % 360;
+      return `hsl(${hue} 58% 54%)`;
+    }
+
+    function buildTreeFromITOLData(treeData) {
+      if (!treeData || typeof treeData !== "object") return null;
+      const nodes = treeData.node || {};
+      const rootId = String(treeData.param?.root || "");
+      if (!rootId || !nodes[rootId]) return null;
+      const infoNames = treeData.info?.names || {};
+      const internalNames = treeData.info?.internal_names || {};
+      const buildNode = (nodeId) => {
+        const raw = nodes[nodeId] || {};
+        const kids = Array.isArray(raw.kids) ? raw.kids.map((item) => String(item)) : [];
+        return {
+          id: nodeId,
+          name: String(infoNames[nodeId] || internalNames[nodeId]?.name || ""),
+          branch_length: Number(raw.bl || 0),
+          children: kids.map(buildNode),
+        };
+      };
+      return buildNode(rootId);
+    }
+
+    function buildTreeFromTreeInfo(treeInfo) {
+      const columns = Array.isArray(treeInfo?.columns) ? treeInfo.columns : [];
+      const rows = Array.isArray(treeInfo?.rows) ? treeInfo.rows : [];
+      if (!columns.length || !rows.length) return null;
+      const indexOf = (name) => columns.indexOf(name);
+      const nodeIndex = indexOf("node");
+      const parentIndex = indexOf("parent");
+      const labelIndex = indexOf("label");
+      const branchIndex = indexOf("branch.length");
+      const tipIndex = indexOf("isTip");
+      if (nodeIndex < 0 || parentIndex < 0) return null;
+
+      const nodeMap = new Map();
+      const parentRefs = new Map();
+      rows.forEach((row) => {
+        const nodeId = String(row[nodeIndex] ?? "").trim();
+        if (!nodeId) return;
+        const label = labelIndex >= 0 ? String(row[labelIndex] ?? "").trim() : "";
+        const branchLength = branchIndex >= 0 ? Number(row[branchIndex] || 0) : 0;
+        const isTip = tipIndex >= 0 ? String(row[tipIndex] ?? "") === "1" : false;
+        nodeMap.set(nodeId, {
+          id: nodeId,
+          name: label,
+          branch_length: Number.isFinite(branchLength) ? branchLength : 0,
+          children: [],
+          isTip,
+        });
+        parentRefs.set(nodeId, String(row[parentIndex] ?? "").trim());
+      });
+
+      let root = null;
+      nodeMap.forEach((node, nodeId) => {
+        const parentId = parentRefs.get(nodeId);
+        if (!parentId || parentId === nodeId || !nodeMap.has(parentId)) {
+          if (!root) root = node;
+          return;
+        }
+        nodeMap.get(parentId).children.push(node);
+      });
+      return root;
+    }
+
+    function normalizeTreeData(treeData) {
+      if (!treeData) return null;
+      if (typeof treeData === "string") {
+        try {
+          return JSON.parse(treeData);
+        } catch (_error) {
+          return null;
+        }
+      }
+      return treeData;
+    }
+
+    function collectLeaves(node, bucket = []) {
+      if (!node) return bucket;
+      if (!Array.isArray(node.children) || !node.children.length) {
+        bucket.push(node);
+        return bucket;
+      }
+      node.children.forEach((child) => collectLeaves(child, bucket));
+      return bucket;
+    }
+
+    function layoutTree(node, depth = 0, cursor = { value: 0 }) {
+      node.depth = depth;
+      if (!Array.isArray(node.children) || !node.children.length) {
+        node.y = cursor.value;
+        cursor.value += 1;
+        return;
+      }
+      node.children.forEach((child) => layoutTree(child, depth + 1, cursor));
+      const first = node.children[0];
+      const last = node.children[node.children.length - 1];
+      node.y = (first.y + last.y) / 2;
+    }
+
+    function annotateBranchLengths(node, acc = 0, maxRef = { value: 0 }) {
+      const branch = Number(node.branch_length || 0);
+      node.distance = acc + (Number.isFinite(branch) ? branch : 0);
+      if (node.distance > maxRef.value) maxRef.value = node.distance;
+      (node.children || []).forEach((child) => annotateBranchLengths(child, node.distance, maxRef));
+    }
+
+    function buildSvgSegments(node, options, buffer = []) {
+      (node.children || []).forEach((child) => {
+        buffer.push(`<path class="itol-tree-line" d="M ${node.x} ${node.py} L ${child.x} ${child.py}" />`);
+        buffer.push(`<path class="itol-tree-line" d="M ${child.x} ${child.py} L ${child.x} ${child.y}" />`);
+        buildSvgSegments(child, options, buffer);
+      });
+      return buffer;
+    }
+
+    function renderLegend(leafColorEntries) {
+      const pane = document.getElementById("legendPane");
+      if (!pane) return;
+      if (!leafColorEntries.length) {
+        pane.innerHTML = `<div class="itol-legend-empty">当前没有可展示的 metadata 图例。</div>`;
+        return;
+      }
+      pane.innerHTML = leafColorEntries.map((item) => `
+        <div class="itol-legend-item">
+          <span class="itol-legend-swatch" style="background:${item.color}"></span>
+          <span class="itol-legend-label">${escapeHtml(item.label)}</span>
+          <span class="itol-legend-count">${item.count}</span>
+        </div>
+      `).join("");
+    }
+
+    function escapeHtml(value) {
+      return String(value ?? "")
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;")
+        .replaceAll("'", "&#39;");
+    }
+
+    function renderTree(treeText, metadataText = "", metadataCategory = "", title = "核心系统发育树", treeData = null, treeInfo = null) {
+      viewerState.treeText = String(treeText || "").trim();
+      viewerState.treeData = normalizeTreeData(treeData);
+      viewerState.treeInfo = treeInfo || null;
+      viewerState.metadataText = String(metadataText || "");
+      viewerState.metadataCategory = String(metadataCategory || "");
+      viewerState.title = title || "核心系统发育树";
+      document.getElementById("viewerTitle").textContent = viewerState.title;
+
+      const canvasWrap = document.getElementById("canvasWrap");
+      if (!canvasWrap) return;
+      if (!viewerState.treeText && !viewerState.treeData) {
+        canvasWrap.innerHTML = `<div class="itol-empty">尚未载入系统发育树。</div>`;
+        renderLegend([]);
+        return;
+      }
+
+      let parsed = buildTreeFromITOLData(viewerState.treeData);
+      if (!parsed) {
+        parsed = buildTreeFromTreeInfo(viewerState.treeInfo);
+      }
+      if (!parsed) {
+        try {
+          parsed = biojsIOnewick.parse_newick(viewerState.treeText);
+        } catch (error) {
+          canvasWrap.innerHTML = `<div class="itol-empty">树结构解析失败，无法载入该树文件。当前未能从 iTOL JSON、treeinfo 或 Newick 中恢复树结构。</div>`;
+          renderLegend([]);
+          return;
+        }
+      }
+
+      const metadata = buildMetadataMap(metadataText);
+      layoutTree(parsed);
+      const maxDistance = { value: 0 };
+      annotateBranchLengths(parsed, 0, maxDistance);
+
+      const leaves = collectLeaves(parsed, []);
+      const leafCount = leaves.length;
+      const branchCount = Math.max(0, leafCount - 1);
+      const xUnit = maxDistance.value > 0 ? 920 / maxDistance.value : 120;
+      const yUnit = 28;
+      const padLeft = 44;
+      const padTop = 34;
+      const labelOffset = 14;
+      const fontReserve = 220;
+
+      const assignCoordinates = (node) => {
+        node.x = padLeft + node.distance * xUnit;
+        node.py = padTop + node.y * yUnit;
+        node.y = node.py;
+        (node.children || []).forEach(assignCoordinates);
+      };
+      assignCoordinates(parsed);
+
+      const width = Math.max(1100, padLeft + (maxDistance.value * xUnit) + fontReserve + 120);
+      const height = Math.max(420, padTop * 2 + Math.max(1, leafCount - 1) * yUnit + 40);
+
+      const legendStats = new Map();
+      const leafMarkup = leaves.map((leaf) => {
+        const label = String(leaf.name || "").trim() || "Unnamed";
+        const meta = metadata.map.get(label) || null;
+        const categoryValue = metadataCategory && meta ? String(meta[metadataCategory] || "").trim() : "";
+        const color = categoryValue ? colorForValue(categoryValue) : "#5b6f8d";
+        if (categoryValue) {
+          const current = legendStats.get(categoryValue) || { label: categoryValue, color, count: 0 };
+          current.count += 1;
+          legendStats.set(categoryValue, current);
+        }
+        return `
+          <circle class="itol-leaf-dot" cx="${leaf.x}" cy="${leaf.y}" r="4.5" fill="${color}"></circle>
+          <text class="itol-leaf-label" x="${leaf.x + labelOffset}" y="${leaf.y}">${escapeHtml(label)}</text>
+        `;
+      }).join("");
+
+      const internalMarkup = [];
+      (function collectInternal(node) {
+        if (Array.isArray(node.children) && node.children.length) {
+          if (node.name) {
+            internalMarkup.push(`<text class="itol-internal-label" x="${node.x - 8}" y="${node.y}">${escapeHtml(String(node.name))}</text>`);
+          }
+          node.children.forEach(collectInternal);
+        }
+      })(parsed);
+
+      const lines = buildSvgSegments(parsed, {});
+      canvasWrap.innerHTML = `
+        <svg class="itol-svg" viewBox="0 0 ${width} ${height}" preserveAspectRatio="xMinYMin meet" style="width:${Math.max(width, 100)}px; min-height:${height}px; transform: scale(${viewerState.scale}); transform-origin: top left;">
+          ${lines.join("")}
+          ${leafMarkup}
+          ${internalMarkup.join("")}
+        </svg>
+      `;
+
+      document.getElementById("leafCountChip").textContent = `叶节点 ${leafCount}`;
+      const treeInfoCount = Array.isArray(viewerState.treeInfo?.rows) ? viewerState.treeInfo.rows.length : 0;
+      document.getElementById("branchCountChip").textContent = treeInfoCount ? `节点 ${treeInfoCount}` : `分支 ${branchCount}`;
+      document.getElementById("metadataChip").textContent = `着色: ${metadataCategory || "无"}`;
+      renderLegend(Array.from(legendStats.values()).sort((a, b) => a.label.localeCompare(b.label, "zh-CN")));
+      persistState();
+    }
+
+    function persistState() {
+      if (!viewerState.storageKey) return;
+      try {
+        localStorage.setItem(viewerState.storageKey, JSON.stringify({
+          treeText: viewerState.treeText,
+          treeData: viewerState.treeData,
+          treeInfo: viewerState.treeInfo,
+          metadataText: viewerState.metadataText,
+          metadataCategory: viewerState.metadataCategory,
+          title: viewerState.title,
+          scale: viewerState.scale,
+        }));
+      } catch (_error) {
+        // ignore storage errors
+      }
+    }
+
+    function restoreState() {
+      if (!viewerState.storageKey) return false;
+      try {
+        const raw = localStorage.getItem(viewerState.storageKey);
+        if (!raw) return false;
+        const parsed = JSON.parse(raw);
+        viewerState.scale = Number(parsed.scale || 1) || 1;
+        return true;
+      } catch (_error) {
+        return false;
+      }
+    }
+
+    function setViewerPayload(payload) {
+      const next = payload || {};
+      viewerState.storageKey = String(next.storageKey || viewerState.storageKey || "");
+      viewerState.scale = Number(next.scale || viewerState.scale || 1) || 1;
+      renderTree(
+        next.treeText || "",
+        next.metadataText || "",
+        next.metadataCategory || "",
+        next.title || "核心系统发育树",
+        next.treeData || null,
+        next.treeInfo || null,
+      );
+      return true;
+    }
+
+    function exportSvg() {
+      const svg = document.querySelector(".itol-svg");
+      if (!svg) return;
+      const blob = new Blob([svg.outerHTML], { type: "image/svg+xml;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = "itol_tree.svg";
+      anchor.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    function bindDragScroll() {
+      const wrap = document.getElementById("canvasWrap");
+      if (!wrap) return;
+      let active = false;
+      let startX = 0;
+      let startY = 0;
+      let left = 0;
+      let top = 0;
+      wrap.addEventListener("pointerdown", (event) => {
+        if (event.pointerType === "mouse" && event.button !== 0) return;
+        active = true;
+        startX = event.clientX;
+        startY = event.clientY;
+        left = wrap.scrollLeft;
+        top = wrap.scrollTop;
+        wrap.classList.add("is-dragging");
+      });
+      wrap.addEventListener("pointermove", (event) => {
+        if (!active) return;
+        wrap.scrollLeft = left - (event.clientX - startX);
+        wrap.scrollTop = top - (event.clientY - startY);
+      });
+      const release = () => {
+        active = false;
+        wrap.classList.remove("is-dragging");
+      };
+      wrap.addEventListener("pointerup", release);
+      wrap.addEventListener("pointercancel", release);
+      wrap.addEventListener("lostpointercapture", release);
+    }
+
+    document.getElementById("zoomInBtn").addEventListener("click", () => {
+      viewerState.scale = Math.min(3, Number((viewerState.scale + 0.1).toFixed(2)));
+      renderTree(viewerState.treeText, viewerState.metadataText, viewerState.metadataCategory, viewerState.title, viewerState.treeData, viewerState.treeInfo);
+    });
+    document.getElementById("zoomOutBtn").addEventListener("click", () => {
+      viewerState.scale = Math.max(0.45, Number((viewerState.scale - 0.1).toFixed(2)));
+      renderTree(viewerState.treeText, viewerState.metadataText, viewerState.metadataCategory, viewerState.title, viewerState.treeData, viewerState.treeInfo);
+    });
+    document.getElementById("resetViewBtn").addEventListener("click", () => {
+      viewerState.scale = 1;
+      const wrap = document.getElementById("canvasWrap");
+      if (wrap) {
+        wrap.scrollTop = 0;
+        wrap.scrollLeft = 0;
+      }
+      renderTree(viewerState.treeText, viewerState.metadataText, viewerState.metadataCategory, viewerState.title, viewerState.treeData, viewerState.treeInfo);
+    });
+    document.getElementById("exportSvgBtn").addEventListener("click", exportSvg);
+
+    bindDragScroll();
+    viewerState.storageKey = getQueryParam("portalStorageKey") || "";
+    restoreState();
+    window.setViewerPayload = setViewerPayload;
+    window.restoreViewerState = restoreState;
+  </script>
+</body>
+</html>

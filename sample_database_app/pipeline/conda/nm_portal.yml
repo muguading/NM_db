@@ -1,0 +1,10 @@
+name: nm_portal
+channels:
+  - conda-forge
+  - defaults
+dependencies:
+  - python=3.10
+  - flask>=3.0
+  - werkzeug>=3.0
+  - gunicorn
+  - pip
