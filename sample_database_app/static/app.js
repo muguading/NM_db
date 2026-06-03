@@ -338,6 +338,11 @@ function bindDatabasePanel() {
     }
   });
   $("#knowledge-base-content")?.addEventListener("click", (event) => {
+    const dismissKnowledgeOperationButton = event.target.closest("[data-dismiss-knowledge-operation]");
+    if (dismissKnowledgeOperationButton) {
+      clearKnowledgeOperationResult();
+      return;
+    }
     const button = event.target.closest("[data-knowledge-tab]");
     if (button) {
       state.activeKnowledgeTab = button.dataset.knowledgeTab || "pubmlst";
@@ -8605,7 +8610,10 @@ function renderKnowledgeOperationResult(title, message, details, progress) {
     || (indeterminate ? "处理中" : total > 0 ? `${completed}/${total}` : `${Math.round(percent)}%`);
   target.className = "operation-result-card";
   target.innerHTML = `
-    <div class="operation-result-head"><strong>${escapeHtml(title)}</strong></div>
+    <div class="operation-result-topline">
+      <div class="operation-result-head"><strong>${escapeHtml(title)}</strong></div>
+      <button class="operation-result-dismiss" type="button" data-dismiss-knowledge-operation>关闭</button>
+    </div>
     <p>${escapeHtml(message)}</p>
     ${progress ? `
       <div class="knowledge-progress-block">
