@@ -21996,6 +21996,10 @@ pre {
   gap: 6px;
 }
 
+#knowledge-base-tab .pubmlst-version-list[hidden] {
+  display: none;
+}
+
 #knowledge-base-tab .pubmlst-version-card,
 #knowledge-base-tab .pubmlst-version-empty {
   display: grid;
