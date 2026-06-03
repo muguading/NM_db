@@ -67,12 +67,14 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="本项目脑膜炎奈瑟菌 FASTA-only 流程：跳过前期数据处理，直接从组装 fasta 进入后续分析。"
     )
-    parser.add_argument("-i", "--input", required=True, help="输入 fasta 文件、fasta 目录，或 CSV/TSV 样本表")
+    parser.add_argument("-i", "--input", default="", help="输入 fasta 文件、fasta 目录，或 CSV/TSV 样本表")
     parser.add_argument("-o", "--output", required=True, help="输出目录")
     parser.add_argument("-t", "--thread", type=int, default=10, help="线程数")
     parser.add_argument("--delivery-root", default=str(DEFAULT_DELIVERY_ROOT), help="交付版流程目录")
     parser.add_argument("--skip-serotype", action="store_true", help="跳过血清型检验")
     parser.add_argument("--skip-amr-postprocess", action="store_true", help="跳过脑膜炎奈瑟菌耐药位点补充判读")
+    parser.add_argument("--pubmlst-only", action="store_true", help="只刷新已有输出中的 PubMLST allele BLAST 结果")
+    parser.add_argument("--target-loci", default="", help="仅刷新指定 PubMLST locus，多个 locus 用逗号分隔")
     parser.add_argument("--check-deps", action="store_true", help="只做轻量依赖检查，不启动流程")
     return parser.parse_args()
 
@@ -729,7 +731,7 @@ def run_samples(samples: list[FastaSample], pipeline_config) -> None:
         os.chdir(original_cwd)
 
 
-def run_pubmlst_allele_blast(output_root: Path, threads: int) -> list[Path]:
+def run_pubmlst_allele_blast(output_root: Path, threads: int, target_loci: list[str] | None = None) -> list[Path]:
     index_path = Path(os.environ.get("NM_PUBMLST_BLAST_INDEX", str(DEFAULT_PUBMLST_BLAST_INDEX))).expanduser()
     if not index_path.is_file():
         print(f"PubMLST allele BLAST 库索引不存在，跳过: {index_path}")
@@ -743,8 +745,15 @@ def run_pubmlst_allele_blast(output_root: Path, threads: int) -> list[Path]:
         item for item in index.get("dbs", [])
         if isinstance(item, dict) and item.get("status") == "ready" and item.get("db_prefix")
     ]
+    target_locus_set = {str(item or "").strip() for item in target_loci or [] if str(item or "").strip()}
+    if target_locus_set:
+        dbs = [
+            item for item in dbs
+            if str(item.get("locus") or item.get("safe_name") or "").strip() in target_locus_set
+            or str(item.get("safe_name") or "").strip() in target_locus_set
+        ]
     if not dbs:
-        print("PubMLST allele BLAST 库为空，跳过。")
+        print("PubMLST allele BLAST 库为空或目标 locus 无 nucleotide 库，跳过。")
         return []
     blastn = shutil.which("blastn") or str(Path("/opt/homebrew/Caskroom/mambaforge/base/envs/nm_fasta_pipeline/bin/blastn"))
     final_fastas = [
@@ -754,11 +763,11 @@ def run_pubmlst_allele_blast(output_root: Path, threads: int) -> list[Path]:
     if not final_fastas:
         return []
     if len(final_fastas) == 1:
-        return _blast_sample_against_pubmlst_dbs(final_fastas[0], dbs, blastn, threads)
-    return _blast_samples_against_pubmlst_dbs(final_fastas, dbs, blastn, threads)
+        return _blast_sample_against_pubmlst_dbs(final_fastas[0], dbs, blastn, threads, target_locus_set=target_locus_set)
+    return _blast_samples_against_pubmlst_dbs(final_fastas, dbs, blastn, threads, target_locus_set=target_locus_set)
 
 
-def _blast_samples_against_pubmlst_dbs(final_fastas: list[Path], dbs: list[dict[str, object]], blastn: str, threads: int) -> list[Path]:
+def _blast_samples_against_pubmlst_dbs(final_fastas: list[Path], dbs: list[dict[str, object]], blastn: str, threads: int, *, target_locus_set: set[str] | None = None) -> list[Path]:
     sample_dirs = {path.name[: -len(".final.fasta")]: path.parent for path in final_fastas}
     sample_hits: dict[str, list[dict[str, object]]] = {sample_name: [] for sample_name in sample_dirs}
     errors: list[dict[str, str]] = []
@@ -790,21 +799,22 @@ def _blast_samples_against_pubmlst_dbs(final_fastas: list[Path], dbs: list[dict[
         sample_dir = sample_dirs[sample_name]
         hits_path = sample_dir / f"{sample_name}.pubmlst_allele_hits.tsv"
         best_path = sample_dir / f"{sample_name}.pubmlst_allele_best.tsv"
-        hits.sort(
-            key=lambda item: (
-                str(item.get("locus") or ""),
-                -float(item.get("bitscore") or 0),
-                -float(item.get("pident") or 0),
-                -float(item.get("allele_coverage") or 0),
-            )
-        )
+        if target_locus_set:
+            hits = _merge_pubmlst_locus_rows(_read_pubmlst_hits(hits_path), hits, target_locus_set)
+        hits = _sort_pubmlst_hits(hits)
         _write_pubmlst_hits(hits_path, hits, errors=errors)
         best_hits: dict[str, dict[str, object]] = {}
         for hit in hits:
             locus = str(hit.get("locus") or "")
             if locus and locus not in best_hits:
                 best_hits[locus] = hit
-        _write_pubmlst_hits(best_path, list(best_hits.values()), errors=[])
+        if target_locus_set:
+            best_hits = {
+                str(hit.get("locus") or ""): hit
+                for hit in _merge_pubmlst_locus_rows(_read_pubmlst_hits(best_path), list(best_hits.values()), target_locus_set)
+                if str(hit.get("locus") or "")
+            }
+        _write_pubmlst_hits(best_path, _sort_pubmlst_hits(list(best_hits.values())), errors=[])
         outputs.extend([hits_path, best_path])
     return outputs
 
@@ -833,7 +843,7 @@ def _split_combined_query_id(query_id: str) -> tuple[str, str]:
     return sample_name, query_name
 
 
-def _blast_sample_against_pubmlst_dbs(final_fasta: Path, dbs: list[dict[str, object]], blastn: str, threads: int) -> list[Path]:
+def _blast_sample_against_pubmlst_dbs(final_fasta: Path, dbs: list[dict[str, object]], blastn: str, threads: int, *, target_locus_set: set[str] | None = None) -> list[Path]:
     sample_dir = final_fasta.parent
     sample_name = final_fasta.name[: -len(".final.fasta")]
     hits_path = sample_dir / f"{sample_name}.pubmlst_allele_hits.tsv"
@@ -854,21 +864,22 @@ def _blast_sample_against_pubmlst_dbs(final_fasta: Path, dbs: list[dict[str, obj
             except Exception as exc:
                 errors.append({"locus": str(db.get("locus") or db.get("safe_name") or ""), "error": str(exc)})
 
-    hits.sort(
-        key=lambda item: (
-            str(item.get("locus") or ""),
-            -float(item.get("bitscore") or 0),
-            -float(item.get("pident") or 0),
-            -float(item.get("allele_coverage") or 0),
-        )
-    )
+    if target_locus_set:
+        hits = _merge_pubmlst_locus_rows(_read_pubmlst_hits(hits_path), hits, target_locus_set)
+    hits = _sort_pubmlst_hits(hits)
     _write_pubmlst_hits(hits_path, hits, errors=errors)
     best_hits: dict[str, dict[str, object]] = {}
     for hit in hits:
         locus = str(hit.get("locus") or "")
         if locus and locus not in best_hits:
             best_hits[locus] = hit
-    _write_pubmlst_hits(best_path, list(best_hits.values()), errors=[])
+    if target_locus_set:
+        best_hits = {
+            str(hit.get("locus") or ""): hit
+            for hit in _merge_pubmlst_locus_rows(_read_pubmlst_hits(best_path), list(best_hits.values()), target_locus_set)
+            if str(hit.get("locus") or "")
+        }
+    _write_pubmlst_hits(best_path, _sort_pubmlst_hits(list(best_hits.values())), errors=[])
     return [hits_path, best_path]
 
 
@@ -937,6 +948,41 @@ def _write_pubmlst_hits(path: Path, hits: list[dict[str, object]], *, errors: li
         error_path.write_text(json.dumps(errors, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def _read_pubmlst_hits(path: Path) -> list[dict[str, object]]:
+    if not path.is_file():
+        return []
+    try:
+        with path.open("r", encoding="utf-8-sig", newline="") as handle:
+            return [
+                {str(key or "").strip(): str(value or "").strip() for key, value in row.items()}
+                for row in csv.DictReader(handle, delimiter="\t")
+            ]
+    except Exception:
+        return []
+
+
+def _merge_pubmlst_locus_rows(existing_rows: list[dict[str, object]], new_rows: list[dict[str, object]], target_locus_set: set[str]) -> list[dict[str, object]]:
+    if not target_locus_set:
+        return list(new_rows)
+    retained = [
+        row for row in existing_rows
+        if str(row.get("locus") or "").strip() not in target_locus_set
+    ]
+    return [*retained, *new_rows]
+
+
+def _sort_pubmlst_hits(hits: list[dict[str, object]]) -> list[dict[str, object]]:
+    return sorted(
+        hits,
+        key=lambda item: (
+            str(item.get("locus") or ""),
+            -_safe_float(item.get("bitscore") or 0),
+            -_safe_float(item.get("pident") or 0),
+            -_safe_float(item.get("allele_coverage") or 0),
+        ),
+    )
+
+
 def _safe_float(value: object) -> float:
     try:
         return float(str(value))
@@ -959,6 +1005,17 @@ def main() -> int:
         print("FASTA-only 流程依赖检查通过")
         return 0
 
+    target_loci = [item.strip() for item in str(args.target_loci or "").split(",") if item.strip()]
+    if args.pubmlst_only:
+        output_root = Path(args.output).expanduser().resolve()
+        print("==> 仅刷新 PubMLST allele BLAST 鉴定")
+        pubmlst_outputs = run_pubmlst_allele_blast(output_root, int(args.thread or 1), target_loci=target_loci or None)
+        print(f"PubMLST allele 输出: {len(pubmlst_outputs)} 个文件")
+        return 0 if pubmlst_outputs or target_loci else 1
+
+    if not str(args.input or "").strip():
+        raise ValueError("输入必须是 fasta 文件、fasta 目录或 CSV/TSV 样本表")
+
     samples = discover_samples(Path(args.input))
     pipeline_args = _build_pipeline_args(args)
     pipeline_config = _configure_runtime(pipeline_args, multiprocessing.cpu_count())
@@ -972,7 +1029,7 @@ def main() -> int:
     run_samples(samples, pipeline_config)
 
     print("==> 开始 PubMLST allele BLAST 鉴定")
-    pubmlst_outputs = run_pubmlst_allele_blast(Path(pipeline_config.ofn).resolve(), int(args.thread or 1))
+    pubmlst_outputs = run_pubmlst_allele_blast(Path(pipeline_config.ofn).resolve(), int(args.thread or 1), target_loci=target_loci or None)
 
     amr_outputs: list[Path] = []
     if not args.skip_amr_postprocess:

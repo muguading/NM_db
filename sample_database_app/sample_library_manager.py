@@ -2044,7 +2044,13 @@ class SampleLibraryManager:
         returncode = 0
         for step in plan:
             if step == "pubmlst_only":
-                result = self._rerun_pubmlst_only_step(output_dir=output_dir, thread=thread, stdout_buffer=stdout_buffer, stderr_buffer=stderr_buffer)
+                result = self._rerun_pubmlst_only_step(
+                    output_dir=output_dir,
+                    thread=thread,
+                    analysis_context=analysis_context,
+                    stdout_buffer=stdout_buffer,
+                    stderr_buffer=stderr_buffer,
+                )
                 commands.extend(result.get("commands") or [])
                 returncode = max(returncode, int(result.get("returncode") or 0))
             elif step == "amr_site_only":
@@ -2096,23 +2102,45 @@ class SampleLibraryManager:
         *,
         output_dir: Path,
         thread: int,
+        analysis_context: dict[str, Any],
         stdout_buffer: io.StringIO,
         stderr_buffer: io.StringIO,
     ) -> dict[str, Any]:
         from .pipeline.run_nm_fasta_pipeline import run_pubmlst_allele_blast
 
+        target_loci = self._current_pubmlst_incremental_loci(analysis_context)
         command = [sys.executable, "-m", FASTA_ONLY_PIPELINE_MODULE, "--pubmlst-only", "-o", str(output_dir), "-t", str(max(1, min(int(thread or 6), 32)))]
+        if target_loci:
+            command.extend(["--target-loci", ",".join(target_loci)])
         returncode = 0
         try:
             with contextlib.redirect_stdout(stdout_buffer), contextlib.redirect_stderr(stderr_buffer):
-                outputs = run_pubmlst_allele_blast(output_dir.resolve(), int(thread or 1))
+                outputs = run_pubmlst_allele_blast(output_dir.resolve(), int(thread or 1), target_loci=target_loci or None)
             if not outputs:
-                stderr_buffer.write("PubMLST allele 局部重跑未生成结果文件。\n")
-                returncode = 1
+                if target_loci:
+                    stdout_buffer.write("PubMLST allele 局部重跑未发现需要刷新 nucleotide locus。\n")
+                else:
+                    stderr_buffer.write("PubMLST allele 局部重跑未生成结果文件。\n")
+                    returncode = 1
         except Exception as exc:
             stderr_buffer.write(str(exc) + "\n")
             returncode = 1
-        return {"returncode": returncode, "commands": [command]}
+        return {"returncode": returncode, "commands": [command], "target_loci": target_loci}
+
+    def _current_pubmlst_incremental_loci(self, analysis_context: dict[str, Any]) -> list[str]:
+        signature_payload = analysis_context.get("signature_payload") if isinstance(analysis_context.get("signature_payload"), dict) else {}
+        pubmlst_payload = signature_payload.get("pubmlst_blast_index") if isinstance(signature_payload.get("pubmlst_blast_index"), dict) else {}
+        index_path = Path(str(pubmlst_payload.get("path") or analysis_context.get("pubmlst_blast_index") or "")).expanduser()
+        try:
+            index = json.loads(index_path.read_text(encoding="utf-8"))
+        except Exception:
+            return []
+        if not index.get("incremental"):
+            return []
+        values = index.get("target_safe_names")
+        if not isinstance(values, list):
+            return []
+        return [str(item or "").strip() for item in values if str(item or "").strip()]
 
     def _rerun_amr_site_only_step(
         self,
