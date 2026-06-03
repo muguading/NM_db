@@ -32,8 +32,10 @@ const state = {
   amrDetailRuleId: "",
   amrImportOpen: false,
   amrImportText: "",
-  amrImportMode: "upsert",
+  amrImportMode: "rule_id_upsert",
+  amrImportFile: null,
   amrImportResult: null,
+  amrImportCompletion: null,
   amrSiteDraftRows: [],
   amrSiteDirty: false,
   amrEditingRuleId: "",
@@ -56,6 +58,7 @@ const state = {
   sampleAnalysisPreviousView: "business",
   pendingAnalysisConfirmKey: "",
   pendingBatchAnalysisConfirmToken: "",
+  treeBuildConfirmResolve: null,
   heatmapGroupMode: "sample",
   researchCompareMode: "mlst",
   savedCohortViews: [],
@@ -145,10 +148,6 @@ function bindChrome() {
     window.location.href = "/login";
   });
 
-  $("#session-switch-form")?.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    await updateSessionFromSidebar();
-  });
 }
 
 function activateMainTab(tabTarget, options = {}) {
@@ -278,6 +277,7 @@ function bindDatabasePanel() {
     if (event.target?.id === "amr-import-text") {
       state.amrImportText = event.target.value;
       state.amrImportResult = null;
+      state.amrImportCompletion = null;
       return;
     }
     if (event.target?.id === "knowledge-locus-search") {
@@ -301,8 +301,9 @@ function bindDatabasePanel() {
       return;
     }
     if (event.target?.id === "amr-import-mode") {
-      state.amrImportMode = event.target.value || "upsert";
+      state.amrImportMode = event.target.value || "rule_id_upsert";
       state.amrImportResult = null;
+      state.amrImportCompletion = null;
       renderKnowledge();
       return;
     }
@@ -406,6 +407,7 @@ function bindDatabasePanel() {
     if (importButton) {
       state.amrImportOpen = true;
       state.amrImportResult = null;
+      state.amrImportCompletion = null;
       renderKnowledge();
       return;
     }
@@ -413,6 +415,42 @@ function bindDatabasePanel() {
     if (importCloseButton) {
       state.amrImportOpen = false;
       state.amrImportResult = null;
+      state.amrImportCompletion = null;
+      renderKnowledge();
+      return;
+    }
+    const importModeButton = event.target.closest("[data-amr-import-mode]");
+    if (importModeButton) {
+      state.amrImportMode = importModeButton.dataset.amrImportMode || "rule_id_upsert";
+      state.amrImportResult = null;
+      state.amrImportCompletion = null;
+      renderKnowledge();
+      return;
+    }
+    const templateButton = event.target.closest("[data-amr-import-template]");
+    if (templateButton) {
+      downloadAmrImportTemplate(templateButton.dataset.amrImportTemplate || "csv");
+      return;
+    }
+    const removeFileButton = event.target.closest("[data-amr-import-remove-file]");
+    if (removeFileButton) {
+      state.amrImportFile = null;
+      state.amrImportText = "";
+      state.amrImportResult = null;
+      state.amrImportCompletion = null;
+      renderKnowledge();
+      return;
+    }
+    const errorReportButton = event.target.closest("[data-amr-import-error-report]");
+    if (errorReportButton) {
+      downloadAmrImportErrorReport();
+      return;
+    }
+    const resultBackButton = event.target.closest("[data-amr-import-back]");
+    if (resultBackButton) {
+      state.amrImportOpen = false;
+      state.amrImportResult = null;
+      state.amrImportCompletion = null;
       renderKnowledge();
       return;
     }
@@ -462,6 +500,15 @@ function bindDatabasePanel() {
       renderKnowledge();
     }
   });
+  $("#knowledge-base-content")?.addEventListener("dragover", (event) => {
+    if (!event.target.closest("[data-amr-file-drop]")) return;
+    event.preventDefault();
+  });
+  $("#knowledge-base-content")?.addEventListener("drop", (event) => {
+    if (!event.target.closest("[data-amr-file-drop]")) return;
+    event.preventDefault();
+    loadAmrImportDroppedFile(event.dataTransfer?.files?.[0]);
+  });
 
   $("#database-monitor-content")?.addEventListener("click", (event) => {
     const heatmapButton = event.target.closest("[data-heatmap-group-mode]");
@@ -506,19 +553,26 @@ function bindModals() {
   bindOpenClose("open-user-management-modal", "user-management-modal", ["close-user-management-modal", "cancel-user-management-modal", "user-management-backdrop"], prepareCreateUserModal);
   bindOpenClose(null, "database-tree-modal", ["close-database-tree-modal", "cancel-database-tree", "database-tree-backdrop"]);
   bindOpenClose(null, "database-gene-neighborhood-modal", ["close-database-gene-neighborhood-modal", "cancel-database-gene-neighborhood", "database-gene-neighborhood-backdrop"]);
+  ["close-database-tree-confirm-modal", "cancel-database-tree-confirm", "database-tree-confirm-backdrop"].forEach((id) => {
+    $(`#${id}`)?.addEventListener("click", () => resolveTreeBuildConfirmation(false));
+  });
 
   $("#download-batch-template-csv")?.addEventListener("click", () => window.open("/api/database/import-template?format=csv", "_blank", "noopener"));
   $("#download-batch-template-tsv")?.addEventListener("click", () => window.open("/api/database/import-template?format=tsv", "_blank", "noopener"));
   $("#refresh-tree-runs")?.addEventListener("click", loadTreeRuns);
   $("#refresh-gene-neighborhood-runs")?.addEventListener("click", renderGeneNeighborhoodRuns);
 
-  document.querySelectorAll('input[name="database_tree_mode"]').forEach((input) => input.addEventListener("change", updateTreeModeUI));
+  document.querySelectorAll('input[name="database_tree_data_mode"], input[name="database_tree_method"]').forEach((input) => input.addEventListener("change", updateTreeModeUI));
+  $("#reset-database-tree")?.addEventListener("click", resetTreeParameters);
+  $("#save-database-tree-template")?.addEventListener("click", () => showToast("参数模板保存将随任务模板功能开放。"));
   bindComposedInput($("#database_tree_locus"), renderTreeLocusSuggestions);
+  $("#database_tree_locus")?.addEventListener("input", updateTreeModeUI);
   $("#database-tree-locus-suggestions")?.addEventListener("click", (event) => {
     const button = event.target.closest("[data-tree-locus-suggestion]");
     if (!button) return;
     setValue("database_tree_locus", button.dataset.treeLocusSuggestion || "");
     renderTreeLocusSuggestions();
+    updateTreeModeUI();
   });
   bindComposedInput($("#database_gene_neighborhood_center"), () => {
     renderGeneNeighborhoodSuggestions();
@@ -640,6 +694,7 @@ function bindForms() {
   });
 
   $("#database-tree-form")?.addEventListener("submit", submitTreeForm);
+  $("#confirm-database-tree-submit")?.addEventListener("click", () => resolveTreeBuildConfirmation(true));
 
   $("#database-dictionary-form")?.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -920,17 +975,17 @@ function renderUser(user) {
   const username = user.username || "admin";
   const role = user.role === "admin" ? "admin" : "user";
   const roleLabel = role === "admin" ? "管理员" : "普通用户";
-  const displayName = user.display_name || "";
+  const displayName = user.display_name || username;
   const groupName = user.group_name || "闵中心医院";
   const chip = $("#current-user-chip");
   if (chip) {
-    chip.textContent = `${username} · ${roleLabel} · ${groupName}`;
-    chip.dataset.shortLabel = username.slice(0, 2).toUpperCase();
+    chip.innerHTML = `<strong>${escapeHtml(displayName)}</strong><small>${escapeHtml([roleLabel, groupName].filter(Boolean).join(" · "))}</small>`;
+    chip.dataset.shortLabel = displayName.slice(0, 2).toUpperCase();
   }
-  $("#session-username").textContent = username;
+  $("#session-username").textContent = displayName;
   $("#session-group").textContent = groupName;
   const avatar = $("#session-avatar");
-  if (avatar) avatar.textContent = username.slice(0, 1).toUpperCase();
+  if (avatar) avatar.textContent = displayName.slice(0, 1).toUpperCase();
   const roleBadge = $("#session-role-badge");
   if (roleBadge) {
     roleBadge.textContent = roleLabel;
@@ -940,9 +995,6 @@ function renderUser(user) {
   $("#session-scope-note").textContent = role === "admin" ? "可审核主库与发布版本" : "可维护个人库样本";
   const sessionScope = $("#session-scope");
   if (sessionScope) sessionScope.textContent = role === "admin" ? "主数据库 / 个人数据库" : "个人数据库";
-  $("#session-edit-username").value = username;
-  $("#session-edit-role").value = role;
-  $("#session-edit-group").value = groupName;
   $("#user-management-nav-button").hidden = role !== "admin";
   $("#user-management-tab").hidden = role !== "admin";
   if (role !== "admin" && $("#user-management-tab")?.classList.contains("active")) {
@@ -1224,6 +1276,7 @@ function renderRecords() {
   const records = filteredRecords();
   state.currentVisibleRecords = records;
   renderCohortViews();
+  updateDatabaseClearFiltersButton();
   const container = $("#database-list");
   if (!container) return;
   const activeFilters = tableActiveFilters();
@@ -1379,63 +1432,83 @@ function renderCohortViews() {
   const selectedRecords = state.records.filter((record) => state.selectedSampleKeys.has(record.sample_key));
   const suggestedName = cohortViewSuggestedName();
   target.innerHTML = `
-    <section class="database-cohort-tool-row">
-      <div class="database-cohort-view-main">
-        <div>
-          <strong>科研队列视图</strong>
-          <span>${escapeHtml(cohortViewSummary())}</span>
-        </div>
-        <label>
-          <span>视图名称</span>
-          <input id="database-cohort-view-name" value="${escapeAttr(suggestedName)}" placeholder="例如：2026 ST4821 血液来源">
-        </label>
-        <button class="database-action-button database-action-button-primary" type="button" data-cohort-view-save>保存当前视图</button>
-      </div>
-      <div class="database-cohort-view-actions">
-        <label>
-          <span>已保存</span>
-          <select id="database-cohort-view-select" ${views.length ? "" : "disabled"}>
-            <option value="">${views.length ? "选择一个视图" : "暂无保存视图"}</option>
-            ${views.map((view) => `<option value="${escapeAttr(view.id)}">${escapeHtml(view.name)}</option>`).join("")}
-          </select>
-        </label>
-        <button class="database-action-button database-action-button-subtle" type="button" data-cohort-view-apply ${views.length ? "" : "disabled"}>恢复</button>
-        <button class="database-action-button database-action-button-subtle is-danger" type="button" data-cohort-view-delete ${views.length ? "" : "disabled"}>删除</button>
-      </div>
-    </section>
-    <section class="database-cohort-tool-row database-research-cohort-card">
-      <div class="database-cohort-view-main">
-        <div>
-          <strong>课题队列</strong>
-          <span>${selectedRecords.length ? `当前已选 ${selectedRecords.length} 个样本，可保存为课题队列` : "先勾选样本，再保存为正式课题队列"}</span>
-        </div>
-        <label>
-          <span>队列名称</span>
-          <input id="database-research-cohort-name" value="${escapeAttr(researchCohortSuggestedName(selectedRecords))}" placeholder="例如：2026 脑膜炎 ST11 队列">
-        </label>
-        <button class="database-action-button database-action-button-primary" type="button" data-research-cohort-save ${selectedRecords.length ? "" : "disabled"}>保存课题队列</button>
-      </div>
-      <div class="database-cohort-view-actions">
-        <label>
-          <span>已保存课题</span>
-          <select id="database-research-cohort-select" ${cohorts.length ? "" : "disabled"}>
-            <option value="">${cohorts.length ? "选择一个课题队列" : "暂无课题队列"}</option>
-            ${cohorts.map((cohort) => `<option value="${escapeAttr(cohort.id)}">${escapeHtml(cohort.name)} · ${cohort.sampleKeys?.length || 0} 个</option>`).join("")}
-          </select>
-        </label>
-        <button class="database-action-button database-action-button-subtle" type="button" data-research-cohort-apply ${cohorts.length ? "" : "disabled"}>恢复样本</button>
-        <details class="database-cohort-more">
-          <summary>补充信息</summary>
-          <div class="database-research-cohort-fields">
-            <label><span>研究目的</span><input id="database-research-cohort-purpose" placeholder="例如：比较 ST11 与非 ST11 的耐药毒力特征"></label>
-            <label><span>纳入标准</span><input id="database-research-cohort-include" placeholder="例如：有 final.fasta 且完成统一分析"></label>
-            <label><span>排除标准</span><input id="database-research-cohort-exclude" placeholder="例如：重复导入、缺关键主档"></label>
-            <label><span>负责人</span><input id="database-research-cohort-owner" placeholder="例如：戴老师 / 课题组"></label>
-            <button class="database-action-button database-action-button-subtle is-danger" type="button" data-research-cohort-delete ${cohorts.length ? "" : "disabled"}>删除所选课题</button>
+    <details class="database-cohort-workbench">
+      <summary>
+        <span class="database-cohort-workbench-title">视图与课题队列</span>
+        <span class="database-cohort-workbench-copy">${escapeHtml(cohortViewSummary())}</span>
+        <span class="database-cohort-workbench-metrics">
+          <b>已选 ${selectedRecords.length}</b>
+          <b>视图 ${views.length}</b>
+          <b>课题 ${cohorts.length}</b>
+        </span>
+      </summary>
+      <div class="database-cohort-workbench-body">
+        <section class="database-cohort-tool-row">
+          <div class="database-cohort-view-main">
+            <div>
+              <strong>保存当前视图</strong>
+              <span>保留筛选、排序、分组和统计偏好。</span>
+            </div>
+            <label>
+              <span>视图名称</span>
+              <input id="database-cohort-view-name" value="${escapeAttr(suggestedName)}" placeholder="例如：2026 ST4821 血液来源">
+            </label>
+            <button class="database-action-button database-action-button-primary" type="button" data-cohort-view-save>保存视图</button>
           </div>
-        </details>
+          <details class="database-cohort-more database-cohort-row-more">
+            <summary>已保存视图</summary>
+            <div class="database-cohort-more-panel">
+              <label>
+                <span>选择视图</span>
+                <select id="database-cohort-view-select" ${views.length ? "" : "disabled"}>
+                  <option value="">${views.length ? "选择一个视图" : "暂无保存视图"}</option>
+                  ${views.map((view) => `<option value="${escapeAttr(view.id)}">${escapeHtml(view.name)}</option>`).join("")}
+                </select>
+              </label>
+              <div class="database-cohort-more-actions">
+                <button class="database-action-button database-action-button-subtle" type="button" data-cohort-view-apply ${views.length ? "" : "disabled"}>恢复</button>
+                <button class="database-action-button database-action-button-subtle is-danger" type="button" data-cohort-view-delete ${views.length ? "" : "disabled"}>删除</button>
+              </div>
+            </div>
+          </details>
+        </section>
+        <section class="database-cohort-tool-row database-research-cohort-card">
+          <div class="database-cohort-view-main">
+            <div>
+              <strong>保存课题队列</strong>
+              <span>${selectedRecords.length ? `把当前 ${selectedRecords.length} 个样本固化为正式研究队列。` : "先勾选样本，再保存为正式研究队列。"}</span>
+            </div>
+            <label>
+              <span>队列名称</span>
+              <input id="database-research-cohort-name" value="${escapeAttr(researchCohortSuggestedName(selectedRecords))}" placeholder="例如：2026 脑膜炎 ST11 队列">
+            </label>
+            <button class="database-action-button database-action-button-primary" type="button" data-research-cohort-save ${selectedRecords.length ? "" : "disabled"}>保存队列</button>
+          </div>
+          <details class="database-cohort-more database-cohort-row-more">
+            <summary>课题管理</summary>
+            <div class="database-cohort-more-panel">
+              <label>
+                <span>已保存课题</span>
+                <select id="database-research-cohort-select" ${cohorts.length ? "" : "disabled"}>
+                  <option value="">${cohorts.length ? "选择一个课题队列" : "暂无课题队列"}</option>
+                  ${cohorts.map((cohort) => `<option value="${escapeAttr(cohort.id)}">${escapeHtml(cohort.name)} · ${cohort.sampleKeys?.length || 0} 个</option>`).join("")}
+                </select>
+              </label>
+              <div class="database-research-cohort-fields">
+                <label><span>研究目的</span><input id="database-research-cohort-purpose" placeholder="例如：比较 ST11 与非 ST11 的耐药毒力特征"></label>
+                <label><span>纳入标准</span><input id="database-research-cohort-include" placeholder="例如：有 final.fasta 且完成统一分析"></label>
+                <label><span>排除标准</span><input id="database-research-cohort-exclude" placeholder="例如：重复导入、缺关键主档"></label>
+                <label><span>负责人</span><input id="database-research-cohort-owner" placeholder="例如：戴老师 / 课题组"></label>
+              </div>
+              <div class="database-cohort-more-actions">
+                <button class="database-action-button database-action-button-subtle" type="button" data-research-cohort-apply ${cohorts.length ? "" : "disabled"}>恢复样本</button>
+                <button class="database-action-button database-action-button-subtle is-danger" type="button" data-research-cohort-delete ${cohorts.length ? "" : "disabled"}>删除所选课题</button>
+              </div>
+            </div>
+          </details>
+        </section>
       </div>
-    </section>
+    </details>
   `;
 }
 
@@ -1657,6 +1730,14 @@ function renderColumnFilter(key, placeholder) {
       <input class="database-column-filter" data-column-filter="${escapeAttr(key)}" value="${escapeAttr(state.columnFilters?.[key] || "")}" placeholder="${escapeAttr(placeholder)}">
     </th>
   `;
+}
+
+function updateDatabaseClearFiltersButton() {
+  const button = $("#database-clear-filters-button");
+  if (!button) return;
+  const hasColumnFilters = Object.values(state.columnFilters || {}).some((value) => String(value || "").trim());
+  const hasFilters = Boolean(state.search || state.archiveFilter || hasColumnFilters);
+  button.classList.toggle("hidden", !hasFilters);
 }
 
 function renderDatabaseEmptyRow(hasFilters) {
@@ -2594,28 +2675,69 @@ function splitResearchList(value) {
 function openTreeModalForSelection() {
   const selectedRecords = state.records.filter((record) => state.selectedSampleKeys.has(record.sample_key) && record.final_fasta_path);
   if (selectedRecords.length < 3) {
-    renderOperationError("构建树失败", "最大似然树至少需要 3 个有 fasta 的样本。");
+    renderOperationError("构建树失败", "构建进化树至少需要 3 个有 fasta 的样本。");
     return;
   }
   const summary = $("#database-tree-selected-summary");
   if (summary) {
+    const names = selectedRecords.map((record) => record.sample_name);
     summary.innerHTML = `
       <strong>已选择 ${selectedRecords.length} 个样本</strong>
-      <span>${escapeHtml(selectedRecords.slice(0, 6).map((record) => record.sample_name).join("、"))}${selectedRecords.length > 6 ? ` 等 ${selectedRecords.length} 个` : ""}</span>
+      <span>${escapeHtml(names.slice(0, 5).join("、"))}${selectedRecords.length > 5 ? ` 等 ${selectedRecords.length} 个` : ""}</span>
+      ${selectedRecords.length > 5 ? `<details><summary>展开查看全部样本</summary><p>${escapeHtml(names.join("、"))}</p></details>` : ""}
     `;
   }
+  resetTreeParameters();
+  openModal($("#database-tree-modal"));
+}
+
+function resetTreeParameters() {
   setValue("database_tree_locus", "abcZ");
-  setValue("database_tree_label", "");
   setValue("database_tree_note", "");
   setValue("database_tree_model", "GTR+G");
   setValue("database_tree_bootstrap", "0");
   setValue("database_tree_threads", "AUTO");
   setValue("database_tree_seed", "");
+  setValue("database_tree_mst_distance", "snp_distance_matrix");
+  setValue("database_tree_mst_algorithm", "MSTreeV2");
+  setValue("database_tree_mst_threads", "AUTO");
+  setValue("database_tree_mst_seed", "");
   renderTreeLocusSuggestions();
-  const locusMode = document.querySelector('input[name="database_tree_mode"][value="locus"]');
+  const locusMode = document.querySelector('input[name="database_tree_data_mode"][value="locus"]');
   if (locusMode) locusMode.checked = true;
+  const mlMethod = document.querySelector('input[name="database_tree_method"][value="ml"]');
+  if (mlMethod) mlMethod.checked = true;
+  setValue("database_tree_label", defaultTreeLabel());
   updateTreeModeUI();
-  openModal($("#database-tree-modal"));
+}
+
+function currentTreeSelection() {
+  const treeDataMode = document.querySelector('input[name="database_tree_data_mode"]:checked')?.value || "locus";
+  const treeMethod = document.querySelector('input[name="database_tree_method"]:checked')?.value || "ml";
+  const locus = value("database_tree_locus") || "abcZ";
+  return { treeDataMode, treeMethod, locus };
+}
+
+function defaultTreeLabel(treeDataMode, treeMethod, locus) {
+  const selection = currentTreeSelection();
+  const dataMode = treeDataMode || selection.treeDataMode;
+  const method = treeMethod || selection.treeMethod;
+  const locusName = safeTreeNamePart(locus || selection.locus || "abcZ");
+  const date = new Date().toISOString().slice(0, 10).replaceAll("-", "");
+  if (dataMode === "locus" && method === "mst") return `${locusName}_MST_${date}`;
+  if (dataMode === "locus") return `${locusName}_ML_tree_${date}`;
+  if (method === "mst") return `whole_genome_MST_${date}`;
+  return `whole_genome_ML_tree_${date}`;
+}
+
+function safeTreeNamePart(value) {
+  return String(value || "tree").trim().replace(/[^A-Za-z0-9_.-]+/g, "_").replace(/^_+|_+$/g, "") || "tree";
+}
+
+function treeCombinationLabel(treeDataMode, treeMethod) {
+  const dataLabel = treeDataMode === "locus" ? "Locus" : "全基因组";
+  const methodLabel = treeMethod === "mst" ? "最小生成树" : "最大似然树";
+  return `${dataLabel} ${methodLabel}`;
 }
 
 async function submitTreeForm(event) {
@@ -2623,21 +2745,38 @@ async function submitTreeForm(event) {
   const selectedRecords = state.records.filter((record) => state.selectedSampleKeys.has(record.sample_key) && record.final_fasta_path);
   if (selectedRecords.length < 3) {
     closeModal($("#database-tree-modal"));
-    renderOperationError("构建树失败", "最大似然树至少需要 3 个有 fasta 的样本。");
+    renderOperationError("构建树失败", "构建进化树至少需要 3 个有 fasta 的样本。");
     return;
   }
-  const mode = document.querySelector('input[name="database_tree_mode"]:checked')?.value || "locus";
+  const treeDataMode = document.querySelector('input[name="database_tree_data_mode"]:checked')?.value || "locus";
+  const treeMethod = document.querySelector('input[name="database_tree_method"]:checked')?.value || "ml";
   const locus = value("database_tree_locus");
-  const label = value("database_tree_label");
+  const label = value("database_tree_label") || defaultTreeLabel(treeDataMode, treeMethod, locus);
   const note = value("database_tree_note");
   const model = value("database_tree_model") || "GTR+G";
   const bootstrap = Number(value("database_tree_bootstrap") || 0);
-  const threads = value("database_tree_threads") || "AUTO";
-  const seed = value("database_tree_seed");
-  if (mode === "locus" && !locus) {
+  const threads = treeMethod === "mst" ? (value("database_tree_mst_threads") || "AUTO") : (value("database_tree_threads") || "AUTO");
+  const seed = treeMethod === "mst" ? value("database_tree_mst_seed") : value("database_tree_seed");
+  const mstDistanceSource = treeDataMode === "locus" ? "locus_sequence" : (value("database_tree_mst_distance") || "snp_distance_matrix");
+  const mstAlgorithm = value("database_tree_mst_algorithm") || "MSTreeV2";
+  if (treeDataMode === "locus" && !locus) {
     renderOperationError("构建树失败", "按 locus 建树必须填写 locus 名称。");
     return;
   }
+  const confirmed = await confirmTreeBuild({
+    sampleCount: selectedRecords.length,
+    treeDataMode,
+    treeMethod,
+    locus,
+    label,
+    model,
+    bootstrap,
+    threads,
+    seed,
+    mstDistanceSource,
+    mstAlgorithm,
+  });
+  if (!confirmed) return;
   const submitButton = $("#submit-database-tree");
   clearDatabaseOperationResult();
   if (submitButton) submitButton.disabled = true;
@@ -2646,14 +2785,20 @@ async function submitTreeForm(event) {
       method: "POST",
       body: {
         sample_keys: selectedRecords.map((record) => record.sample_key),
-        mode,
+        tree_data_mode: treeDataMode,
+        tree_method: treeMethod,
+        locus_name: locus,
+        mode: treeDataMode,
         locus,
         label,
+        tree_name: label,
         note,
         model,
         bootstrap,
         threads,
         seed,
+        mst_distance_source: mstDistanceSource,
+        mst_algorithm: mstAlgorithm,
       },
     });
     closeModal($("#database-tree-modal"));
@@ -2665,6 +2810,54 @@ async function submitTreeForm(event) {
   } finally {
     if (submitButton) submitButton.disabled = false;
   }
+}
+
+function confirmTreeBuild(config) {
+  const modal = $("#database-tree-confirm-modal");
+  const summary = $("#database-tree-confirm-summary");
+  const confirmButton = $("#confirm-database-tree-submit");
+  if (!modal || !summary || !confirmButton) return Promise.resolve(true);
+  const dataSource = config.treeDataMode === "locus" ? `Locus ${config.locus || "-"}` : "全基因组 fasta";
+  const method = config.treeMethod === "mst" ? "最小生成树" : "最大似然树";
+  const methodDetail = config.treeMethod === "mst"
+    ? `${mstDistanceSourceLabel(config.mstDistanceSource, config.treeDataMode)} · ${config.mstAlgorithm || "MSTreeV2"}`
+    : `${config.model || "GTR+G"} · Bootstrap ${config.bootstrap || "不计算"}`;
+  const output = config.treeMethod === "mst"
+    ? (config.treeDataMode === "locus" ? "MST 图、Newick、locus alignment、GrapeTree 日志" : "MST 图、Newick、alignment、GrapeTree 日志")
+    : "Newick 树文件、alignment、IQ-TREE 日志、元数据";
+  summary.innerHTML = `
+    <dl>
+      <div><dt>样本数</dt><dd>${escapeHtml(String(config.sampleCount || 0))} 个</dd></div>
+      <div><dt>数据来源</dt><dd>${escapeHtml(dataSource)}</dd></div>
+      <div><dt>构树方法</dt><dd>${escapeHtml(method)}</dd></div>
+      <div><dt>方法参数</dt><dd>${escapeHtml(methodDetail)}</dd></div>
+      <div><dt>线程</dt><dd>${escapeHtml(config.threads || "AUTO")}</dd></div>
+      <div><dt>树名称</dt><dd>${escapeHtml(config.label || "-")}</dd></div>
+      <div><dt>结果文件</dt><dd>${escapeHtml(output)}</dd></div>
+    </dl>
+  `;
+  confirmButton.textContent = `确认构建${treeCombinationLabel(config.treeDataMode, config.treeMethod)}`;
+  openModal(modal);
+  return new Promise((resolve) => {
+    state.treeBuildConfirmResolve = resolve;
+  });
+}
+
+function resolveTreeBuildConfirmation(confirmed) {
+  if (typeof state.treeBuildConfirmResolve === "function") {
+    const resolve = state.treeBuildConfirmResolve;
+    state.treeBuildConfirmResolve = null;
+    resolve(Boolean(confirmed));
+  }
+  closeModal($("#database-tree-confirm-modal"));
+}
+
+function mstDistanceSourceLabel(value, treeDataMode) {
+  if (treeDataMode === "locus" || value === "locus_sequence") return "locus best-hit 序列距离";
+  return ({
+    snp_distance_matrix: "SNP distance matrix",
+    pairwise_distance: "pairwise distance",
+  }[value] || "SNP distance matrix");
 }
 
 function openGeneNeighborhoodModalForSelection() {
@@ -3336,7 +3529,8 @@ async function pollTreeJob(jobId) {
     stopTreeJobPolling();
     if (job.status === "completed") {
       await loadTreeRuns();
-      showToast("最大似然树已生成");
+      const parameters = job.parameters || {};
+      showToast(`${treeCombinationLabel(parameters.tree_data_mode || parameters.mode, parameters.tree_method || "ml")}已生成`);
     }
   }
 }
@@ -3355,28 +3549,35 @@ function renderTreeJobProgress(job) {
   }
   const parameters = job.parameters || {};
   const result = job.result || {};
+  const treeDataMode = parameters.tree_data_mode || parameters.mode || "whole_genome";
+  const treeMethod = parameters.tree_method || (parameters.method === "minimum_spanning_tree" ? "mst" : "ml");
+  const comboLabel = treeCombinationLabel(treeDataMode, treeMethod);
   const parameterText = [
-    parameters.mode === "locus" ? `locus: ${parameters.locus || "-"}` : "全基因组",
-    parameters.model ? `模型 ${parameters.model}` : "",
-    parameters.bootstrap ? `Bootstrap ${parameters.bootstrap}` : "无 Bootstrap",
+    treeDataMode === "locus" ? `locus: ${parameters.locus || parameters.locus_name || "-"}` : "全基因组",
+    treeMethod === "ml" && parameters.model ? `模型 ${parameters.model}` : "",
+    treeMethod === "ml" ? (parameters.bootstrap ? `Bootstrap ${parameters.bootstrap}` : "无 Bootstrap") : "",
+    treeMethod === "mst" ? `GrapeTree ${parameters.mst_algorithm || "MSTreeV2"}` : "",
+    treeMethod === "mst" && parameters.mst_distance_source ? `距离来源 ${mstDistanceSourceLabel(parameters.mst_distance_source, treeDataMode)}` : "",
     parameters.threads ? `线程 ${parameters.threads}` : "",
   ].filter(Boolean).join("，");
   if (isTreeJobActive(job)) {
     target.className = "database-tree-job-list";
-    target.innerHTML = renderTreeJobCard("running", "最大似然树后台构建中", `${job.message || "任务进行中"}。${parameterText}`, job, []);
+    target.innerHTML = renderTreeJobCard("running", `${comboLabel}后台构建中`, `${job.message || "任务进行中"}。${parameterText}`, job, []);
     return;
   }
   if (job.status === "failed") {
     target.className = "database-tree-job-list";
-    target.innerHTML = renderTreeJobCard("failed", "最大似然树构建失败", job.error || job.message || "请检查样本、locus 或 IQ-TREE 参数。", job, []);
+    target.innerHTML = renderTreeJobCard("failed", `${comboLabel}构建失败`, job.error || job.message || "请检查样本、locus、IQ-TREE 或 GrapeTree 参数。", job, []);
     return;
   }
   const resultParameters = result.parameters || parameters;
   target.className = "database-tree-job-list";
   target.innerHTML = renderTreeJobCard(
     "completed",
-    "最大似然树已生成",
-    `纳入 ${result.sample_count || job.sample_count || 0} 个样本。模型 ${resultParameters.model || parameters.model || "GTR+G"}，Bootstrap ${resultParameters.bootstrap || "不计算"}，线程 ${resultParameters.threads || parameters.threads || "AUTO"}。`,
+    `${treeCombinationLabel(result.tree_data_mode || result.mode || treeDataMode, result.tree_method || treeMethod)}已生成`,
+    treeMethod === "mst"
+      ? `纳入 ${result.sample_count || job.sample_count || 0} 个样本。GrapeTree ${resultParameters.mst_algorithm || parameters.mst_algorithm || "MSTreeV2"}，距离来源 ${mstDistanceSourceLabel(resultParameters.mst_distance_source || parameters.mst_distance_source, result.tree_data_mode || result.mode || treeDataMode)}，线程 ${resultParameters.threads || parameters.threads || "AUTO"}。`
+      : `纳入 ${result.sample_count || job.sample_count || 0} 个样本。模型 ${resultParameters.model || parameters.model || "GTR+G"}，Bootstrap ${resultParameters.bootstrap || "不计算"}，线程 ${resultParameters.threads || parameters.threads || "AUTO"}。`,
     [
       result.grapetree_url ? { label: "打开 Grapetree 预览", href: result.grapetree_url, primary: true } : null,
       result.newick_url ? { label: "下载 Newick", href: result.newick_url, newTab: true } : null,
@@ -3421,6 +3622,8 @@ function stageLabel(stage) {
     queued: "等待开始",
     preparing: "准备样本",
     alignment: "序列比对",
+    profile: "生成 profile",
+    grapetree: "运行 GrapeTree",
     iqtree: "启动 IQ-TREE",
     model: "模型评估",
     tree_search: "树搜索",
@@ -3448,12 +3651,18 @@ async function loadTreeRuns() {
 }
 
 function renderTreeRunCard(item) {
-  const fallbackTitle = item.mode === "locus" ? `Locus ${item.locus || "-"} 最大似然树` : "全基因组最大似然树";
+  const treeDataMode = item.tree_data_mode || item.mode || "whole_genome";
+  const treeMethod = item.tree_method || (item.method === "minimum_spanning_tree" ? "mst" : "ml");
+  const fallbackTitle = treeDataMode === "locus"
+    ? `Locus ${item.locus || "-"} ${treeMethod === "mst" ? "最小生成树" : "最大似然树"}`
+    : `全基因组${treeMethod === "mst" ? "最小生成树" : "最大似然树"}`;
   const title = item.label || fallbackTitle;
   const parameters = item.parameters || {};
   const parameterText = [
-    parameters.model ? `模型 ${parameters.model}` : "",
-    parameters.bootstrap ? `Bootstrap ${parameters.bootstrap}` : "无 Bootstrap",
+    treeMethod === "ml" && parameters.model ? `模型 ${parameters.model}` : "",
+    treeMethod === "ml" ? (parameters.bootstrap ? `Bootstrap ${parameters.bootstrap}` : "无 Bootstrap") : "",
+    treeMethod === "mst" ? `GrapeTree ${parameters.mst_algorithm || "MSTreeV2"}` : "",
+    treeMethod === "mst" && parameters.mst_distance_source ? `距离来源 ${mstDistanceSourceLabel(parameters.mst_distance_source, treeDataMode)}` : "",
     parameters.threads ? `线程 ${parameters.threads}` : "",
     parameters.seed ? `seed ${parameters.seed}` : "",
   ].filter(Boolean).join(" · ");
@@ -3482,8 +3691,27 @@ function formatTreeRunTime(value) {
 }
 
 function updateTreeModeUI() {
-  const mode = document.querySelector('input[name="database_tree_mode"]:checked')?.value || "locus";
-  $("#database-tree-locus-field")?.classList.toggle("hidden", mode !== "locus");
+  const { treeDataMode, treeMethod, locus } = currentTreeSelection();
+  $("#database-tree-locus-field")?.classList.toggle("hidden", treeDataMode !== "locus");
+  $("#database-tree-ml-parameters")?.classList.toggle("hidden", treeMethod !== "ml");
+  $("#database-tree-mst-parameters")?.classList.toggle("hidden", treeMethod !== "mst");
+  $("#database-tree-mst-distance-field")?.classList.toggle("hidden", treeMethod !== "mst" || treeDataMode === "locus");
+  const modeNote = $("#database-tree-mode-note");
+  if (modeNote) {
+    const sourceText = treeDataMode === "locus"
+      ? `Locus 模式将使用 ${escapeHtml(locus || "指定 locus")} 的 allele best-hit 序列；ML 输出 Newick 树文件，MST 输出 GrapeTree Newick、locus alignment 和任务日志。`
+      : "全基因组模式将使用样本 fasta；ML 会执行序列比对与 IQ-TREE，MST 会将对齐 FASTA 交给 GrapeTree 生成最小生成树。";
+    const methodText = treeMethod === "mst"
+      ? "当前选择最小生成树：隐藏 Bootstrap 和替换模型，优先使用 nm_fasta_pipeline 环境中的 grapetree。"
+      : "当前选择最大似然树：使用替换模型、Bootstrap、线程和随机种子参数。";
+    modeNote.innerHTML = `<strong>${escapeHtml(treeCombinationLabel(treeDataMode, treeMethod))}</strong><span>${sourceText} ${methodText}</span>`;
+  }
+  const submitButton = $("#submit-database-tree");
+  if (submitButton) submitButton.textContent = `构建${treeCombinationLabel(treeDataMode, treeMethod)}`;
+  const labelInput = $("#database_tree_label");
+  if (labelInput && (!labelInput.value || /^([A-Za-z0-9_.-]+_)?(ML_tree|MST)_\d{8}$|^whole_genome_(ML_tree|MST)_\d{8}$/.test(labelInput.value))) {
+    labelInput.value = defaultTreeLabel(treeDataMode, treeMethod, locus);
+  }
 }
 
 function renderTreeLocusSuggestions() {
@@ -5853,59 +6081,316 @@ function EditSiteModal(row) {
 
 function ImportModal() {
   const result = state.amrImportResult;
+  const completion = state.amrImportCompletion;
+  const step = completion ? 3 : result ? 2 : 1;
+  const canImport = Boolean(result?.summary?.importable && !result?.summary?.error);
   return `
     <div class="edit-site-modal" role="dialog" aria-modal="true" aria-label="批量导入耐药位点">
       <div class="edit-site-backdrop" data-amr-import-close></div>
       <div class="edit-site-panel import-site-panel">
-        <div class="edit-site-head">
-          <div><span>批量导入</span><h3>导入耐药位点表</h3></div>
-          <button type="button" data-amr-import-close>关闭</button>
+        <div class="import-modal-head">
+          <div>
+            <span>批量导入</span>
+            <h3>批量导入耐药位点</h3>
+            <p>支持通过 CSV/TSV 文件或直接粘贴表格内容批量导入耐药位点记录。系统将根据 rule_id 或 gene + mutation + drug 判断更新或新增。</p>
+          </div>
+          <button class="import-modal-close" type="button" data-amr-import-close aria-label="关闭">关闭</button>
         </div>
-        <div class="import-site-grid">
-          <label>
-            <span>导入方式</span>
-            <select id="amr-import-mode" class="knowledge-rule-input">
-              <option value="upsert" ${state.amrImportMode === "upsert" ? "selected" : ""}>按 rule_id 或 gene+mutation+drug 更新/追加</option>
-              <option value="append" ${state.amrImportMode === "append" ? "selected" : ""}>全部追加为新草稿</option>
-              <option value="replace" ${state.amrImportMode === "replace" ? "selected" : ""}>替换当前草稿</option>
-            </select>
-          </label>
-          <label>
-            <span>CSV / TSV 文件</span>
-            <input id="amr-import-file" class="knowledge-rule-input" type="file" accept=".csv,.tsv,.txt,text/csv,text/tab-separated-values">
-          </label>
+        ${ImportStepBar(step)}
+        <div class="import-modal-body">
+          ${completion ? ImportResultPanel(completion) : `
+            ${ImportModeSelector()}
+            <div class="import-input-grid">
+              ${FileUploadBox()}
+              ${PasteTableInput()}
+            </div>
+            ${FieldMappingHelp()}
+            ${result ? `
+              ${ImportValidationSummary(result)}
+              ${ImportPreviewTable(result)}
+            ` : ""}
+          `}
         </div>
-        <label class="import-site-textarea">
-          <span>粘贴表格内容</span>
-          <textarea id="amr-import-text" class="knowledge-rule-input" rows="12" placeholder="支持 CSV/TSV。字段示例：drug_class,drug,gene,nucleotide_change,protein_change,association,evidence_strength,notes,source">${escapeHtml(state.amrImportText || "")}</textarea>
-        </label>
-        <p class="import-modal-note">兼容字段：gene、mutation/protein_change、nucleotide_change、drug、drugClass/drug_class、interpretation/association、evidence/evidence_strength、source/sourceUrl、sourceType、sourceId、notes/evidenceSummary。</p>
-        ${result ? renderAmrImportResult(result) : ""}
-        <div class="edit-site-actions">
-          <button class="resistance-button resistance-button-secondary" type="button" data-amr-import-close>关闭</button>
-          <button class="resistance-button resistance-button-secondary" type="button" data-amr-import-preview>解析预览</button>
-          <button class="resistance-button resistance-button-primary" type="button" data-amr-import-apply>导入到草稿</button>
-          <button class="resistance-button resistance-button-primary" type="button" data-amr-import-save ${state.currentUser?.role === "admin" ? "" : "disabled"}>导入并保存版本</button>
+        <div class="import-modal-actions">
+          ${completion ? `
+            <button class="resistance-button resistance-button-secondary" type="button" data-amr-import-error-report ${completion.errorCount ? "" : "disabled"}>下载错误报告</button>
+            <button class="resistance-button resistance-button-secondary" type="button" data-amr-import-back>返回知识库列表</button>
+          ` : `
+            <button class="resistance-button resistance-button-secondary" type="button" data-amr-import-close>取消</button>
+            <button class="resistance-button resistance-button-secondary" type="button" data-amr-import-template="csv">下载模板</button>
+            <button class="resistance-button resistance-button-secondary" type="button" data-amr-import-preview>解析预览</button>
+            <button class="resistance-button resistance-button-secondary is-strong-secondary" type="button" data-amr-import-apply ${canImport ? "" : "disabled"}>导入到草稿</button>
+            <button class="resistance-button resistance-button-primary" type="button" data-amr-import-save ${state.currentUser?.role === "admin" && canImport ? "" : "disabled"}>确认导入并保存版本</button>
+          `}
         </div>
       </div>
     </div>
   `;
 }
 
-function renderAmrImportResult(result) {
-  const ok = !result.errors?.length && result.rows?.length;
+function ImportStepBar(activeStep) {
+  const steps = ["选择数据", "解析预览", "确认导入"];
   return `
-    <section class="import-site-result ${ok ? "is-ok" : "is-error"}">
-      <strong>${ok ? "解析完成" : "需要修正"}</strong>
-      <span>有效 ${formatNumber(result.rows?.length || 0)} 条 · 错误 ${formatNumber(result.errors?.length || 0)} 条</span>
-      ${result.errors?.length ? `<ul>${result.errors.slice(0, 8).map((error) => `<li>${escapeHtml(error)}</li>`).join("")}</ul>` : ""}
-      ${result.rows?.length ? `
-        <div class="import-site-preview">
-          ${result.rows.slice(0, 5).map((row) => `<span>${escapeHtml(row.gene || "-")} ${escapeHtml(row.protein_change || row.nucleotide_change || "-")} · ${escapeHtml(displayDrugName(row.drug))} · ${escapeHtml(titleCase(row.evidence_strength || "moderate"))}</span>`).join("")}
-        </div>
-      ` : ""}
+    <ol class="import-stepbar">
+      ${steps.map((label, index) => {
+        const step = index + 1;
+        return `<li class="${step === activeStep ? "is-active" : step < activeStep ? "is-done" : ""}"><span>${step}</span><strong>${escapeHtml(label)}</strong></li>`;
+      }).join("")}
+    </ol>
+  `;
+}
+
+function ImportModeSelector() {
+  const options = [
+    {
+      value: "rule_id_upsert",
+      title: "按 rule_id 更新/追加",
+      body: "适用于已有规则编号的数据维护，rule_id 相同则更新，不存在则新增。",
+    },
+    {
+      value: "natural_key_upsert",
+      title: "按 gene + mutation + drug 更新/追加",
+      body: "适用于无 rule_id 的数据表，系统根据基因、突变和药物组合判断是否为同一条记录。",
+    },
+  ];
+  return `
+    <section class="import-block">
+      <div class="import-block-head">
+        <h4>选择导入方式</h4>
+        <span>${state.amrImportMode === "rule_id_upsert" ? "rule_id 优先匹配" : "组合键匹配"}</span>
+      </div>
+      <div class="import-mode-grid">
+        ${options.map((option) => `
+          <button class="import-mode-card ${state.amrImportMode === option.value ? "is-selected" : ""}" type="button" data-amr-import-mode="${escapeAttr(option.value)}">
+            <strong>${escapeHtml(option.title)}</strong>
+            <span>${escapeHtml(option.body)}</span>
+          </button>
+        `).join("")}
+      </div>
     </section>
   `;
+}
+
+function FileUploadBox() {
+  const file = state.amrImportFile;
+  return `
+    <section class="import-block">
+      <div class="import-block-head">
+        <h4>CSV / TSV 文件</h4>
+        <span>UTF-8 · 首行为字段名</span>
+      </div>
+      <label class="import-file-drop" data-amr-file-drop>
+        <input id="amr-import-file" type="file" accept=".csv,.tsv,.txt,text/csv,text/tab-separated-values">
+        <strong>拖拽 CSV/TSV 文件到此处，或点击选择文件</strong>
+        <span>支持 .csv、.tsv，建议 UTF-8 编码，首行需包含字段名。</span>
+      </label>
+      ${file ? `
+        <div class="import-file-meta">
+          <div>
+            <strong>${escapeHtml(file.name)}</strong>
+            <span>${escapeHtml(formatFileSize(file.size))} · ${escapeHtml(file.type || file.extension || "text/plain")}</span>
+          </div>
+          <button class="resistance-button resistance-button-secondary" type="button" data-amr-import-remove-file>删除/重新选择</button>
+        </div>
+      ` : ""}
+      <div class="import-template-actions">
+        <button class="resistance-button resistance-button-secondary" type="button" data-amr-import-template="csv">下载 CSV 模板</button>
+        <button class="resistance-button resistance-button-secondary" type="button" data-amr-import-template="tsv">下载 TSV 模板</button>
+      </div>
+    </section>
+  `;
+}
+
+function PasteTableInput() {
+  const placeholder = `可直接粘贴 Excel、CSV 或 TSV 内容，例如：
+
+drug_class,drug,gene,nucleotide_change,protein_change,association,evidence_strength,source
+beta_lactam,penicillin,penA,,A510V,reduced_susceptibility,strong,PMID:xxxxxxx`;
+  return `
+    <section class="import-block">
+      <div class="import-block-head">
+        <h4>粘贴表格内容</h4>
+        <span>Excel / CSV / TSV</span>
+      </div>
+      <textarea id="amr-import-text" class="knowledge-rule-input import-paste-textarea" rows="8" placeholder="${escapeAttr(placeholder)}">${escapeHtml(state.amrImportText || "")}</textarea>
+    </section>
+  `;
+}
+
+function FieldMappingHelp() {
+  const required = ["gene", "mutation / protein_change", "drug", "interpretation / association", "evidence / evidence_strength"];
+  const recommended = ["drug_class", "nucleotide_change", "source / sourceUrl", "sourceType", "sourceId", "notes / evidenceSummary"];
+  const rows = [
+    ["gene", "gene"],
+    ["mutation", "mutation / protein_change"],
+    ["nucleotide_change", "nucleotide_change"],
+    ["drug", "drug / drug_name"],
+    ["drug_class", "drug_class / drugClass"],
+    ["association", "association / interpretation"],
+    ["evidence_strength", "evidence_strength / evidence"],
+    ["source", "source / sourceUrl"],
+    ["notes", "notes / evidenceSummary"],
+  ];
+  return `
+    <section class="import-block import-field-help">
+      <div class="import-block-head">
+        <h4>字段说明与兼容别名</h4>
+        <span>系统会自动识别常见字段名</span>
+      </div>
+      <div class="import-field-tags">
+        <div><strong>必需字段</strong>${required.map((field) => `<span>${escapeHtml(field)}</span>`).join("")}</div>
+        <div><strong>推荐字段</strong>${recommended.map((field) => `<span>${escapeHtml(field)}</span>`).join("")}</div>
+      </div>
+      <div class="import-field-table-wrap">
+        <table class="import-field-table">
+          <thead><tr><th>标准字段</th><th>兼容字段</th></tr></thead>
+          <tbody>${rows.map(([standard, aliases]) => `<tr><td>${escapeHtml(standard)}</td><td>${escapeHtml(aliases)}</td></tr>`).join("")}</tbody>
+        </table>
+      </div>
+    </section>
+  `;
+}
+
+function ImportValidationSummary(result) {
+  const summary = result.summary || {};
+  const cards = [
+    ["总记录", summary.total || 0, "neutral"],
+    ["可导入", summary.importable || 0, "success"],
+    ["待更新", summary.update || 0, "warning"],
+    ["待新增", summary.add || 0, "success"],
+    ["错误", summary.error || 0, "danger"],
+  ];
+  return `
+    <section class="import-block">
+      <div class="import-block-head">
+        <h4>解析预览与字段校验</h4>
+        <span>${summary.error ? "存在错误，请修正后再导入" : "可进入确认导入"}</span>
+      </div>
+      <div class="import-summary-grid">
+        ${cards.map(([label, value, tone]) => `<article class="import-summary-card is-${tone}"><span>${escapeHtml(label)}</span><strong>${formatNumber(value)}</strong></article>`).join("")}
+      </div>
+      <div class="import-validation-line">
+        <span>字段缺失 ${formatNumber(summary.missing || 0)}</span>
+        <span>格式错误 ${formatNumber(summary.invalid || 0)}</span>
+        <span>重复记录 ${formatNumber(summary.duplicate || 0)}</span>
+        <span>跳过 ${formatNumber(summary.skip || 0)}</span>
+      </div>
+    </section>
+  `;
+}
+
+function ImportPreviewTable(result) {
+  const rows = result.previewRows || [];
+  return `
+    <section class="import-block import-preview-block">
+      <div class="import-block-head">
+        <h4>预览表格</h4>
+        <span>显示前 ${formatNumber(Math.min(rows.length, 80))} 条，共 ${formatNumber(rows.length)} 条</span>
+      </div>
+      <div class="import-preview-table-wrap">
+        <table class="import-preview-table">
+          <thead>
+            <tr>
+              <th>状态</th>
+              <th>gene</th>
+              <th>mutation</th>
+              <th>drug</th>
+              <th>drug_class</th>
+              <th>interpretation</th>
+              <th>evidence</th>
+              <th>source</th>
+              <th>错误原因</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rows.slice(0, 80).map((row) => `
+              <tr class="is-${escapeAttr(row.status)}">
+                <td><span class="import-status-pill is-${escapeAttr(row.status)}">${escapeHtml(importStatusLabel(row.status))}</span></td>
+                <td>${escapeHtml(row.row.gene || "-")}</td>
+                <td>${escapeHtml(row.row.protein_change || row.row.nucleotide_change || "-")}</td>
+                <td>${escapeHtml(row.row.drug || "-")}</td>
+                <td>${escapeHtml(row.row.drug_class || "-")}</td>
+                <td>${escapeHtml(row.row.association || "-")}</td>
+                <td>${escapeHtml(row.row.evidence_strength || "-")}</td>
+                <td>${escapeHtml(row.row.source || row.row.source_id || "-")}</td>
+                <td>${escapeHtml(row.errors.join("；") || "-")}</td>
+              </tr>
+            `).join("") || `<tr><td colspan="9"><div class="database-empty-state">暂无可预览记录。</div></td></tr>`}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  `;
+}
+
+function ImportResultPanel(result) {
+  return `
+    <section class="import-result-panel">
+      <div class="import-result-mark">✓</div>
+      <div>
+        <span>导入完成</span>
+        <h4>耐药位点知识库已更新</h4>
+        <p>新增记录 ${formatNumber(result.added)} 条，更新记录 ${formatNumber(result.updated)} 条，跳过记录 ${formatNumber(result.skipped)} 条，错误记录 ${formatNumber(result.errorCount)} 条。</p>
+      </div>
+      <dl>
+        <div><dt>新增记录</dt><dd>${formatNumber(result.added)}</dd></div>
+        <div><dt>更新记录</dt><dd>${formatNumber(result.updated)}</dd></div>
+        <div><dt>跳过记录</dt><dd>${formatNumber(result.skipped)}</dd></div>
+        <div><dt>错误记录</dt><dd>${formatNumber(result.errorCount)}</dd></div>
+        <div><dt>当前版本</dt><dd>${escapeHtml(result.versionLabel || versionLabelFromDate(new Date().toISOString()))}</dd></div>
+      </dl>
+      <div class="import-result-actions">
+        <button class="resistance-button resistance-button-secondary" type="button" data-amr-import-back>查看导入记录</button>
+        <button class="resistance-button resistance-button-secondary" type="button" data-amr-import-error-report ${result.errorCount ? "" : "disabled"}>下载错误报告</button>
+        <button class="resistance-button resistance-button-primary" type="button" data-amr-import-back>返回知识库列表</button>
+      </div>
+    </section>
+  `;
+}
+
+function importStatusLabel(status) {
+  return ({ add: "新增", update: "更新", skip: "跳过", error: "错误" }[status] || "新增");
+}
+
+function formatFileSize(bytes) {
+  const value = Number(bytes || 0);
+  if (!Number.isFinite(value) || value <= 0) return "0 B";
+  if (value < 1024) return `${value} B`;
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
+  return `${(value / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function downloadAmrImportTemplate(format = "csv") {
+  const delimiter = format === "tsv" ? "\t" : ",";
+  const headers = ["rule_id", "drug_class", "drug", "gene", "nucleotide_change", "protein_change", "association", "evidence_strength", "source", "source_type", "source_id", "notes"];
+  const sample = ["", "beta_lactam", "penicillin", "penA", "", "A510V", "reduced_susceptibility", "strong", "https://pubmed.ncbi.nlm.nih.gov/xxxxxxx/", "PubMed", "xxxxxxx", "证据摘要"];
+  const content = [headers.join(delimiter), sample.map((cell) => String(cell).includes(delimiter) ? csvCell(cell) : cell).join(delimiter)].join("\n");
+  downloadClientBlob(new Blob([content], { type: "text/plain;charset=utf-8" }), `amr_site_import_template.${format === "tsv" ? "tsv" : "csv"}`);
+}
+
+function downloadAmrImportErrorReport() {
+  const result = state.amrImportResult;
+  const rows = (result?.previewRows || []).filter((row) => row.errors?.length);
+  if (!rows.length) {
+    showToast("当前没有错误记录可下载");
+    return;
+  }
+  const headers = ["line", "gene", "mutation", "drug", "drug_class", "interpretation", "evidence", "source", "error_reason"];
+  const csv = [
+    headers.join(","),
+    ...rows.map((item) => headers.map((key) => csvCell({
+      line: item.line,
+      gene: item.row.gene,
+      mutation: item.row.protein_change || item.row.nucleotide_change,
+      drug: item.row.drug,
+      drug_class: item.row.drug_class,
+      interpretation: item.row.association,
+      evidence: item.row.evidence_strength,
+      source: item.row.source || item.row.source_id,
+      error_reason: item.errors.join("；"),
+    }[key])).join(",")),
+  ].join("\n");
+  downloadClientBlob(new Blob([csv], { type: "text/csv;charset=utf-8" }), `amr_import_errors_${compactDateStamp()}.csv`);
 }
 
 function renderKnowledgeMetric(label, value, note) {
@@ -5941,10 +6426,17 @@ function renderKnowledgeRow(item) {
       <td><div class="database-site-cell"><strong>${escapeHtml(item.data_type || "-")}</strong><span>${escapeHtml(item.locus_type || (item.coding_sequence ? "coding sequence" : ""))}</span></div></td>
       <td><strong>${formatNumber(Number(item.allele_count || 0))}</strong></td>
       <td>${escapeHtml(item.length || (item.length_varies ? "长度可变" : "-"))}</td>
-      <td><code>${escapeHtml(item.fasta || "-")}</code></td>
+      <td>${PubmlstFastaLink(item)}</td>
       <td><span class="database-metadata-status-badge ${knowledgeStatusClass(item.status)}">${escapeHtml(knowledgeStatusLabel(item.status))}</span><span class="database-row-subtle">${escapeHtml(blastNote)}</span></td>
     </tr>
   `;
+}
+
+function PubmlstFastaLink(item) {
+  const fasta = String(item.fasta || "").trim();
+  if (!fasta) return `<code>-</code>`;
+  const href = `/api/knowledge/pubmlst/files/${fasta.split("/").map((part) => encodeURIComponent(part)).join("/")}`;
+  return `<a class="knowledge-file-link" href="${escapeAttr(href)}" download="${escapeAttr(fasta.split("/").pop() || "alleles.fasta")}" title="下载 ${escapeAttr(fasta)}"><code>${escapeHtml(fasta)}</code></a>`;
 }
 
 function renderAmrKnowledgeRow(item) {
@@ -6248,53 +6740,82 @@ function copyAmrSiteDraftRow(ruleId) {
 
 async function loadAmrImportFile(input) {
   const file = input.files?.[0];
+  await loadAmrImportDroppedFile(file);
+}
+
+async function loadAmrImportDroppedFile(file) {
   if (!file) return;
   try {
+    state.amrImportFile = {
+      name: file.name || "import.txt",
+      size: file.size || 0,
+      type: file.type || "",
+      extension: file.name?.split(".").pop()?.toUpperCase() || "TXT",
+    };
     state.amrImportText = await file.text();
     state.amrImportResult = parseAmrImportText(state.amrImportText);
+    state.amrImportCompletion = null;
     renderKnowledge();
   } catch (error) {
     state.amrImportResult = { rows: [], errors: [`文件读取失败：${error.message || "未知错误"}`] };
+    state.amrImportCompletion = null;
     renderKnowledge();
   }
 }
 
 function previewAmrImport() {
   state.amrImportText = $("#amr-import-text")?.value || state.amrImportText || "";
-  state.amrImportResult = parseAmrImportText(state.amrImportText);
+  state.amrImportResult = parseAmrImportText(state.amrImportText, state.amrImportMode);
+  state.amrImportCompletion = null;
   renderKnowledge();
 }
 
 async function applyAmrImport({ save = false } = {}) {
   state.amrImportText = $("#amr-import-text")?.value || state.amrImportText || "";
-  const result = parseAmrImportText(state.amrImportText);
+  const result = parseAmrImportText(state.amrImportText, state.amrImportMode);
   state.amrImportResult = result;
-  if (result.errors.length || !result.rows.length) {
+  if (result.summary.error || !result.rows.length) {
     renderKnowledge();
-    showToast(result.errors[0] || "没有可导入的耐药位点记录");
+    showToast(result.errors[0] || "请先修正预览中的错误记录");
     return;
   }
-  const merge = mergeAmrImportRows(state.amrSiteDraftRows, result.rows, state.amrImportMode || "upsert");
+  const message = `本次将新增 ${result.summary.add} 条、更新 ${result.summary.update} 条、跳过 ${result.summary.skip} 条。是否继续？`;
+  if (!window.confirm(message)) {
+    renderKnowledge();
+    return;
+  }
+  const merge = mergeAmrImportRows(state.amrSiteDraftRows, result.rows, state.amrImportMode || "rule_id_upsert");
   state.amrSiteDraftRows = merge.rows;
   state.amrSiteDirty = true;
   state.amrPage = 1;
-  state.amrImportOpen = false;
-  state.amrImportResult = null;
+  state.amrImportOpen = true;
+  state.amrImportCompletion = {
+    added: merge.added,
+    updated: merge.updated,
+    skipped: result.summary.skip || 0,
+    errorCount: result.summary.error || 0,
+    versionLabel: save ? versionLabelFromDate(new Date().toISOString()) : "草稿",
+  };
   state.activeKnowledgeTab = "amr";
   renderKnowledge();
   showToast(`已导入 ${result.rows.length} 条耐药位点：新增 ${merge.added}，更新 ${merge.updated}`);
   if (save) await saveAmrSiteRules();
 }
 
-function parseAmrImportText(text) {
+function parseAmrImportText(text, mode = "rule_id_upsert") {
   const source = String(text || "").trim();
-  if (!source) return { rows: [], errors: ["请上传 CSV/TSV 文件或粘贴表格内容"] };
+  const emptySummary = { total: 0, importable: 0, add: 0, update: 0, skip: 0, error: 0, missing: 0, invalid: 0, duplicate: 0 };
+  if (!source) return { rows: [], previewRows: [], errors: ["请上传 CSV/TSV 文件或粘贴表格内容"], summary: emptySummary };
   const delimiter = detectDelimitedSeparator(source);
   const table = parseDelimitedTable(source, delimiter);
-  if (table.length < 2) return { rows: [], errors: ["导入内容至少需要表头和一条记录"] };
+  if (table.length < 2) return { rows: [], previewRows: [], errors: ["导入内容至少需要表头和一条记录"], summary: emptySummary };
   const headers = table[0].map(normalizeImportHeader);
   const errors = [];
   const rows = [];
+  const previewRows = [];
+  const batchKeys = new Map();
+  const existingRuleIds = new Set(state.amrSiteDraftRows.map((row) => String(row.rule_id || "").trim()).filter(Boolean));
+  const existingNaturalKeys = new Set(state.amrSiteDraftRows.map(amrImportNaturalKey).filter((key) => key !== "||"));
   table.slice(1).forEach((cells, rowIndex) => {
     if (!cells.some((cell) => String(cell || "").trim())) return;
     const raw = {};
@@ -6304,16 +6825,26 @@ function parseAmrImportText(text) {
     });
     const row = normalizeAmrImportRow(raw, rows.length);
     const rowNumber = rowIndex + 2;
-    const missing = validateAmrImportRow(row);
-    if (missing.length) {
-      errors.push(`第 ${rowNumber} 行缺少：${missing.join("、")}`);
+    const validation = validateAmrImportRow(row, mode);
+    const naturalKey = amrImportNaturalKey(row);
+    const duplicateKey = naturalKey === "||" ? "" : naturalKey;
+    if (duplicateKey && batchKeys.has(duplicateKey)) validation.duplicate.push(`gene + mutation + drug 与第 ${batchKeys.get(duplicateKey)} 行重复`);
+    if (duplicateKey && !batchKeys.has(duplicateKey)) batchKeys.set(duplicateKey, rowNumber);
+    const rowErrors = [...validation.missing, ...validation.invalid, ...validation.duplicate];
+    const matchByRuleId = mode === "rule_id_upsert" && row.rule_id && existingRuleIds.has(row.rule_id);
+    const matchByNaturalKey = existingNaturalKeys.has(naturalKey);
+    const status = rowErrors.length ? "error" : (matchByRuleId || (!matchByRuleId && matchByNaturalKey) ? "update" : "add");
+    previewRows.push({ line: rowNumber, row, raw, status, errors: rowErrors, categories: validation });
+    if (rowErrors.length) {
+      errors.push(`第 ${rowNumber} 行：${rowErrors.join("；")}`);
       return;
     }
-    row.rule_id = uniqueAmrRuleId(row.rule_id, rows);
+    if (!matchByRuleId) row.rule_id = uniqueAmrRuleId(row.rule_id, [...state.amrSiteDraftRows, ...rows]);
     rows.push(row);
   });
   if (!rows.length && !errors.length) errors.push("没有识别到有效记录");
-  return { rows, errors };
+  const summary = buildAmrImportSummary(previewRows);
+  return { rows, previewRows, errors, summary };
 }
 
 function detectDelimitedSeparator(text) {
@@ -6374,6 +6905,7 @@ function normalizeImportHeader(header) {
     nucleotide_change: "nucleotide_change",
     nt_change: "nucleotide_change",
     drug: "drug",
+    drug_name: "drug",
     drug_display_name: "drug",
     drugclassname: "drug_class",
     drugclass: "drug_class",
@@ -6409,6 +6941,7 @@ function normalizeImportHeader(header) {
 }
 
 function normalizeAmrImportRow(raw, index) {
+  const association = normalizeImportAssociation(raw.association || raw.interpretation || "");
   const row = {
     rule_id: raw.rule_id || "",
     drug_class: raw.drug_class || "",
@@ -6416,8 +6949,8 @@ function normalizeAmrImportRow(raw, index) {
     gene: raw.gene || "",
     nucleotide_change: raw.nucleotide_change || "",
     protein_change: raw.protein_change || "",
-    association: raw.association || "",
-    evidence_strength: normalizeEvidence(raw.evidence_strength || "moderate"),
+    association,
+    evidence_strength: String(raw.evidence_strength || raw.evidence || "moderate").trim().toLowerCase(),
     notes: raw.notes || "",
     source: raw.source || "",
     source_type: raw.source_type || "",
@@ -6435,15 +6968,70 @@ function normalizeAmrImportRow(raw, index) {
   return row;
 }
 
-function validateAmrImportRow(row) {
+function normalizeImportAssociation(value) {
+  const normalized = String(value || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+  const aliases = {
+    resistance: "resistant",
+    resistant: "resistant",
+    reduced_susceptibility: "reduced_susceptibility",
+    reduced_susceptibility_or_resistance: "reduced_susceptibility",
+    susceptible: "susceptible",
+    unknown: "unknown",
+    auxiliary_association: "unknown",
+  };
+  return aliases[normalized] || normalized;
+}
+
+function validateAmrImportRow(row, mode = "rule_id_upsert") {
   const missing = [];
-  if (!row.gene) missing.push("gene");
-  if (!row.protein_change && !row.nucleotide_change) missing.push("mutation/protein_change 或 nucleotide_change");
-  if (!row.drug) missing.push("drug");
-  if (!row.drug_class) missing.push("drug_class");
-  if (!row.association) missing.push("association/interpretation");
-  if (!row.evidence_strength) missing.push("evidence/evidence_strength");
-  return missing;
+  const invalid = [];
+  const duplicate = [];
+  if (!row.gene) missing.push("缺少 gene");
+  if (!row.protein_change && !row.nucleotide_change) missing.push("mutation 或 protein_change 至少填写一个");
+  if (!row.drug) missing.push("缺少 drug");
+  if (!row.association) missing.push("缺少 interpretation / association");
+  if (!row.evidence_strength) missing.push("缺少 evidence / evidence_strength");
+  if (row.evidence_strength && !["strong", "moderate", "limited", "uncertain"].includes(row.evidence_strength)) {
+    invalid.push("evidence_strength 取值不合法");
+  }
+  if (row.association && !["reduced_susceptibility", "resistant", "susceptible", "unknown"].includes(row.association)) {
+    invalid.push("association / interpretation 建议使用标准取值");
+  }
+  if (row.source && hasInvalidSourceUrl(row.source)) {
+    invalid.push("source URL 格式错误");
+  }
+  return { missing, invalid, duplicate };
+}
+
+function hasInvalidSourceUrl(value) {
+  return String(value || "")
+    .split(/[;\s]+/)
+    .filter((part) => /^https?:\/\//i.test(part))
+    .some((part) => !isValidUrl(part));
+}
+
+function isValidUrl(value) {
+  try {
+    const url = new URL(value);
+    return ["http:", "https:"].includes(url.protocol);
+  } catch {
+    return false;
+  }
+}
+
+function buildAmrImportSummary(previewRows) {
+  const summary = { total: previewRows.length, importable: 0, add: 0, update: 0, skip: 0, error: 0, missing: 0, invalid: 0, duplicate: 0 };
+  previewRows.forEach((item) => {
+    if (item.status === "add") summary.add += 1;
+    if (item.status === "update") summary.update += 1;
+    if (item.status === "skip") summary.skip += 1;
+    if (item.status === "error") summary.error += 1;
+    if (item.status !== "error") summary.importable += 1;
+    if (item.categories?.missing?.length) summary.missing += 1;
+    if (item.categories?.invalid?.length) summary.invalid += 1;
+    if (item.categories?.duplicate?.length) summary.duplicate += 1;
+  });
+  return summary;
 }
 
 function buildAmrImportRuleId(row, index = 0) {
@@ -6461,7 +7049,7 @@ function amrImportNaturalKey(row) {
     .join("|");
 }
 
-function mergeAmrImportRows(existingRows, importRows, mode = "upsert") {
+function mergeAmrImportRows(existingRows, importRows, mode = "rule_id_upsert") {
   if (mode === "replace") return { rows: importRows.map((row) => ({ ...row })), added: importRows.length, updated: 0 };
   const rows = existingRows.map((row) => ({ ...row }));
   const byRuleId = new Map(rows.map((row, index) => [String(row.rule_id || ""), index]).filter(([key]) => key));
@@ -6470,9 +7058,11 @@ function mergeAmrImportRows(existingRows, importRows, mode = "upsert") {
   let updated = 0;
   importRows.forEach((incoming, index) => {
     const row = { ...incoming };
-    if (mode === "upsert") {
+    if (["upsert", "rule_id_upsert", "natural_key_upsert"].includes(mode)) {
       const naturalKey = amrImportNaturalKey(row);
-      const matchIndex = byRuleId.has(row.rule_id) ? byRuleId.get(row.rule_id) : byNaturalKey.get(naturalKey);
+      const ruleMatch = mode !== "natural_key_upsert" && byRuleId.has(row.rule_id) ? byRuleId.get(row.rule_id) : undefined;
+      const naturalMatch = byNaturalKey.get(naturalKey);
+      const matchIndex = Number.isInteger(ruleMatch) ? ruleMatch : naturalMatch;
       if (Number.isInteger(matchIndex)) {
         rows[matchIndex] = { ...rows[matchIndex], ...row, rule_id: rows[matchIndex].rule_id || row.rule_id, updated_at: new Date().toISOString() };
         updated += 1;

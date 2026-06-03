@@ -9,11 +9,12 @@ import threading
 import uuid
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote
+from urllib.parse import urlencode, unquote
 
-from flask import Flask, Response, jsonify, redirect, render_template, request, session, url_for
+from flask import Flask, Response, jsonify, redirect, render_template, request, send_file, send_from_directory, session, url_for
 
 from .phylo_tree import build_phylogenetic_tree
+from .pubmlst_knowledge import DEFAULT_ROOT as PUBMLST_DEFAULT_ROOT
 from .pubmlst_knowledge import PubmlstOperationCancelled, build_pubmlst_overview, preview_pubmlst_updates, update_pubmlst_alleles
 from .sample_library_manager import (
     FIXED_SUSPECTED_SYNDROME,
@@ -627,19 +628,33 @@ def create_app() -> Flask:
         payload = request.get_json(force=True)
         sample_keys = [str(item or "").strip() for item in (payload.get("sample_keys") or []) if str(item or "").strip()]
         if len(sample_keys) < 3:
-            raise ValidationError("最大似然树至少需要 3 个样本")
+            raise ValidationError("构建进化树至少需要 3 个样本")
         acl = current_acl()
+        tree_data_mode = str(payload.get("tree_data_mode") or payload.get("mode") or "whole_genome").strip()
+        tree_method = str(payload.get("tree_method") or "ml").strip()
+        locus_name = str(payload.get("locus_name") or payload.get("locus") or "").strip()
+        default_mst_distance_source = "locus_sequence" if tree_data_mode == "locus" else "snp_distance_matrix"
         parameters = {
-            "mode": str(payload.get("mode") or "whole_genome"),
-            "locus": str(payload.get("locus") or "").strip(),
-            "label": str(payload.get("label") or "").strip(),
+            "tree_data_mode": tree_data_mode,
+            "tree_method": tree_method,
+            "mode": tree_data_mode,
+            "locus": locus_name,
+            "locus_name": locus_name,
+            "label": str(payload.get("tree_name") or payload.get("label") or "").strip(),
+            "tree_name": str(payload.get("tree_name") or payload.get("label") or "").strip(),
             "note": str(payload.get("note") or "").strip(),
             "model": str(payload.get("model") or "GTR+G").strip(),
             "bootstrap": payload.get("bootstrap") or 0,
             "threads": payload.get("threads") or "AUTO",
             "seed": payload.get("seed") or "",
+            "mst_distance_source": str(payload.get("mst_distance_source") or default_mst_distance_source).strip(),
+            "mst_algorithm": str(payload.get("mst_algorithm") or "MSTreeV2").strip(),
         }
-        if parameters["mode"] == "locus" and not parameters["locus"]:
+        if parameters["tree_data_mode"] not in {"locus", "whole_genome"}:
+            raise ValidationError("数据来源只支持 locus 或 whole_genome")
+        if parameters["tree_method"] not in {"ml", "mst"}:
+            raise ValidationError("构树方法只支持 ml 或 mst")
+        if parameters["tree_data_mode"] == "locus" and not parameters["locus"]:
             raise ValidationError("按 locus 建树必须填写 locus 名称")
         job_id = uuid.uuid4().hex
         now = utc_now_iso()
@@ -654,7 +669,7 @@ def create_app() -> Flask:
                 "progress": 0,
                 "stage": "queued",
                 "bootstrap_current": 0,
-                "bootstrap_total": int(parameters.get("bootstrap") or 0),
+                "bootstrap_total": int(parameters.get("bootstrap") or 0) if parameters["tree_method"] == "ml" else 0,
                 "log_line": "",
                 "result": None,
                 "error": "",
@@ -686,6 +701,8 @@ def create_app() -> Flask:
                 items.append({
                     "tree_id": tree_id,
                     "run_id": result.get("run_id") or "",
+                    "tree_data_mode": result.get("tree_data_mode") or result.get("mode") or "",
+                    "tree_method": result.get("tree_method") or ("mst" if result.get("method") == "minimum_spanning_tree" else "ml"),
                     "mode": result.get("mode") or "",
                     "method": result.get("method") or "",
                     "label": result.get("label") or "",
@@ -706,6 +723,17 @@ def create_app() -> Flask:
     def grapetree_tree_view(tree_id: str):
         ensure_session()
         result, _run_dir = load_tree_result(tree_id)
+        tree_method = str(result.get("tree_method") or ("mst" if result.get("method") == "minimum_spanning_tree" else "ml"))
+        if tree_method == "mst":
+            query = urlencode({
+                "treeUrl": url_for("download_tree_newick", tree_id=tree_id),
+                "metadataUrl": url_for("download_tree_grapetree_metadata", tree_id=tree_id),
+                "title": result.get("label") or f"{result.get('locus') or 'whole_genome'} MST",
+                "metadataCategory": "mlst_st",
+                "portalStorageKey": f"nm-tree-{tree_id}",
+                "returnUrl": url_for("index") + "#phylogeny-tab",
+            })
+            return redirect(url_for("public_asset", filename="GrapeTree-master/MSTree_holder.html") + f"?{query}")
         return render_template(
             "grapetree.html",
             result=result,
@@ -715,6 +743,14 @@ def create_app() -> Flask:
             metadata_url=url_for("download_tree_metadata", tree_id=tree_id),
             return_url=url_for("index") + "#phylogeny-tab",
         )
+
+    @app.get("/public/<path:filename>")
+    def public_asset(filename: str):
+        ensure_session()
+        requested = Path(unquote(filename))
+        if requested.is_absolute() or ".." in requested.parts:
+            raise ValidationError("资源路径不合法")
+        return send_from_directory(APP_ROOT / "public", filename)
 
     @app.get("/api/database/tree-runs/<tree_id>/newick")
     def download_tree_newick(tree_id: str):
@@ -737,6 +773,34 @@ def create_app() -> Flask:
             metadata_path.read_text(encoding="utf-8", errors="replace"),
             mimetype="text/tab-separated-values; charset=utf-8",
             headers={"Content-Disposition": f'attachment; filename="{tree_id}.metadata.tsv"'},
+        )
+
+    @app.get("/api/database/tree-runs/<tree_id>/grapetree-metadata")
+    def download_tree_grapetree_metadata(tree_id: str):
+        ensure_session()
+        result, _run_dir = load_tree_result(tree_id)
+        rows = result.get("metadata") if isinstance(result.get("metadata"), list) else []
+        headers = ["ID", "sample", "genome_id", "mlst_st", "serotype", "source", "collection_date", "metadata_status", "owner"]
+        lines = ["\t".join(headers)]
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            values = [
+                row.get("tree_id") or row.get("sample") or "",
+                row.get("sample") or "",
+                row.get("genome_id") or "",
+                row.get("mlst_st") or "",
+                row.get("serotype") or "",
+                row.get("source") or "",
+                row.get("collection_date") or "",
+                row.get("metadata_status") or "",
+                row.get("owner") or "",
+            ]
+            lines.append("\t".join(str(value).replace("\t", " ").replace("\n", " ").replace("\r", " ") for value in values))
+        return Response(
+            "\n".join(lines) + "\n",
+            mimetype="text/tab-separated-values; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{tree_id}.grapetree.metadata.tsv"'},
         )
 
     @app.post("/api/database/gene-neighborhood")
@@ -900,6 +964,18 @@ def create_app() -> Flask:
         overview = build_pubmlst_overview()
         overview["amr_sites"] = build_amr_site_knowledge()
         return jsonify(overview)
+
+    @app.get("/api/knowledge/pubmlst/files/<path:relative_path>")
+    def download_pubmlst_file(relative_path: str):
+        ensure_session()
+        requested = Path(unquote(relative_path))
+        if requested.is_absolute() or ".." in requested.parts or requested.parts[:1] != ("alleles",) or requested.suffix.lower() != ".fasta":
+            raise ValidationError("只能下载 PubMLST alleles 目录下的 FASTA 文件")
+        allele_dir = (PUBMLST_DEFAULT_ROOT / "alleles").resolve()
+        file_path = (PUBMLST_DEFAULT_ROOT / requested).resolve()
+        if allele_dir not in file_path.parents or not file_path.is_file():
+            raise KeyError("PubMLST FASTA 文件不存在")
+        return send_file(file_path, mimetype="text/plain; charset=utf-8", as_attachment=True, download_name=file_path.name)
 
     @app.put("/api/knowledge/amr-sites")
     def save_amr_sites():
@@ -1168,33 +1244,38 @@ def create_app() -> Flask:
         return result
 
     def run_tree_job(job_id: str, sample_keys: list[str], acl: dict[str, str], parameters: dict[str, Any]) -> None:
+        tree_method = str(parameters.get("tree_method") or "ml")
+        method_label = "最小生成树" if tree_method == "mst" else "最大似然树"
         update_tree_job(job_id, status="running", stage="preparing", progress=4, message="正在读取样本并准备序列")
         try:
             records = [manager.get_visible(sample_key, **acl) for sample_key in sample_keys]
-            update_tree_job(job_id, stage="alignment", progress=8, message="正在比对序列")
+            update_tree_job(job_id, stage="alignment" if tree_method == "ml" else "profile", progress=8, message="正在准备构树输入")
 
             def report_tree_progress(progress: dict[str, Any]) -> None:
                 update_tree_job(
                     job_id,
                     stage=progress.get("stage") or "running",
                     progress=int(progress.get("progress") or 0),
-                    message=str(progress.get("message") or "正在运行 IQ-TREE"),
+                    message=str(progress.get("message") or ("正在运行 GrapeTree" if tree_method == "mst" else "正在运行 IQ-TREE")),
                     bootstrap_current=int(progress.get("bootstrap_current") or 0),
-                    bootstrap_total=int(progress.get("bootstrap_total") or parameters.get("bootstrap") or 0),
+                    bootstrap_total=int(progress.get("bootstrap_total") or (parameters.get("bootstrap") if tree_method == "ml" else 0) or 0),
                     log_line=str(progress.get("log_line") or ""),
                 )
 
             result = build_phylogenetic_tree(
                 records,
                 output_root=store.project_root / "tree_runs",
-                mode=str(parameters.get("mode") or "whole_genome"),
-                locus=str(parameters.get("locus") or "").strip(),
+                mode=str(parameters.get("tree_data_mode") or parameters.get("mode") or "whole_genome"),
+                method=tree_method,
+                locus=str(parameters.get("locus_name") or parameters.get("locus") or "").strip(),
                 label=str(parameters.get("label") or "").strip(),
                 note=str(parameters.get("note") or "").strip(),
                 model=str(parameters.get("model") or "GTR+G").strip(),
                 bootstrap=parameters.get("bootstrap") or 0,
                 threads=parameters.get("threads") or "AUTO",
                 seed=parameters.get("seed") or "",
+                mst_distance_source=str(parameters.get("mst_distance_source") or ("locus_sequence" if parameters.get("tree_data_mode") == "locus" else "snp_distance_matrix")).strip(),
+                mst_algorithm=str(parameters.get("mst_algorithm") or "MSTreeV2").strip(),
                 progress_callback=report_tree_progress,
             )
             update_tree_job(
@@ -1202,7 +1283,7 @@ def create_app() -> Flask:
                 status="completed",
                 stage="completed",
                 progress=100,
-                message=f"最大似然树已生成，纳入 {result.get('sample_count') or 0} 个样本",
+                message=f"{method_label}已生成，纳入 {result.get('sample_count') or 0} 个样本",
                 result=result,
                 completed_at=utc_now_iso(),
             )

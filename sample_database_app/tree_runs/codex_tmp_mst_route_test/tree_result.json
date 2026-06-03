@@ -1,0 +1,1 @@
+{"tree_id": "codex_tmp_mst_route_test", "tree_method": "mst", "method": "minimum_spanning_tree", "label": "abcZ_MST_test", "locus": "abcZ", "newick": "(A:1,(B:0,C:0):0);", "metadata": [{"tree_id": "A", "sample": "A", "mlst_st": "ST1"}, {"tree_id": "B", "sample": "B", "mlst_st": "ST2"}]}

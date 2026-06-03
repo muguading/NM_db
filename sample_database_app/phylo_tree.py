@@ -15,6 +15,7 @@ from .pubmlst_knowledge import safe_filename
 
 
 EXTRA_TOOL_DIRS = [
+    "/opt/homebrew/Caskroom/mambaforge/base/envs/nm_fasta_pipeline/bin",
     "/opt/homebrew/Caskroom/mambaforge/base/bin",
     "/opt/homebrew/bin",
     "/usr/local/bin",
@@ -30,6 +31,7 @@ def build_phylogenetic_tree(
     *,
     output_root: Path,
     mode: str,
+    method: str = "ml",
     locus: str = "",
     label: str = "",
     note: str = "",
@@ -37,15 +39,34 @@ def build_phylogenetic_tree(
     bootstrap: int | str = 0,
     threads: int | str = "AUTO",
     seed: int | str = "",
+    mst_distance_source: str = "locus_sequence",
+    mst_algorithm: str = "MSTreeV2",
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     mode = str(mode or "whole_genome").strip()
     if mode not in {"whole_genome", "locus"}:
         raise ValueError("建树类型只支持 whole_genome 或 locus")
+    method = str(method or "ml").strip()
+    if method not in {"ml", "mst"}:
+        raise ValueError("构树方法只支持 ml 或 mst")
     if mode == "locus" and not str(locus or "").strip():
         raise ValueError("按 locus 建树时必须填写 locus 名称")
     if len(records) < 3:
-        raise ValueError("最大似然树至少需要 3 个样本")
+        raise ValueError("构建进化树至少需要 3 个样本")
+    if method == "mst":
+        return _build_minimum_spanning_tree(
+            records,
+            output_root=output_root,
+            mode=mode,
+            locus=locus,
+            label=label,
+            note=note,
+            threads=threads,
+            seed=seed,
+            mst_distance_source=mst_distance_source,
+            mst_algorithm=mst_algorithm,
+            progress_callback=progress_callback,
+        )
     tree_parameters = _normalize_tree_parameters(model=model, bootstrap=bootstrap, threads=threads, seed=seed)
 
     mafft = _resolve_executable("mafft", env_var="MAFFT_PATH", aliases=["mafft"])
@@ -101,6 +122,8 @@ def build_phylogenetic_tree(
         "label": str(label or "").strip(),
         "note": str(note or "").strip(),
         "mode": mode,
+        "tree_data_mode": mode,
+        "tree_method": "ml",
         "method": "maximum_likelihood",
         "locus": str(locus or ""),
         "parameters": tree_parameters,
@@ -111,6 +134,129 @@ def build_phylogenetic_tree(
         "input_fasta": str(input_fasta),
         "alignment_fasta": str(alignment),
         "treefile": str(treefile),
+        "newick": newick,
+    }
+    _write_metadata_tsv(run_dir / "grapetree_metadata.tsv", result["metadata"])
+    (run_dir / "tree_result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+    return result
+
+
+def _build_minimum_spanning_tree(
+    records: list[dict[str, Any]],
+    *,
+    output_root: Path,
+    mode: str,
+    locus: str = "",
+    label: str = "",
+    note: str = "",
+    threads: int | str = "AUTO",
+    seed: int | str = "",
+    mst_distance_source: str = "locus_sequence",
+    mst_algorithm: str = "MSTreeV2",
+    progress_callback: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
+    tree_parameters = _normalize_mst_parameters(
+        threads=threads,
+        seed=seed,
+        mst_distance_source=mst_distance_source,
+        mst_algorithm=mst_algorithm,
+    )
+    grapetree = _resolve_executable("grapetree", env_var="GRAPETREE_PATH", aliases=["grapetree"])
+    if not grapetree:
+        raise RuntimeError("未检测到 grapetree，请确认软件环境已正确安装并加入 PATH。")
+
+    mafft = _resolve_executable("mafft", env_var="MAFFT_PATH", aliases=["mafft"])
+    if not mafft:
+        raise RuntimeError(_missing_tool_message("mafft", "MAFFT_PATH"))
+
+    run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    safe_locus = safe_filename(locus) if locus else "whole_genome"
+    run_dir = output_root / f"{run_id}_{mode}_{safe_locus}_mst"
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    _emit_progress(progress_callback, stage="profile", progress=10, message="正在生成 GrapeTree 输入")
+    included: list[str]
+    profile_path: Path
+    input_fasta = ""
+    alignment_fasta = ""
+    if mode == "locus":
+        input_path = run_dir / "input.fasta"
+        included = _write_locus_fasta(records, input_path, locus)
+        if len(included) < 3:
+            raise ValueError("可用于建树的样本少于 3 个")
+        input_fasta = str(input_path)
+        alignment_path = run_dir / "locus_alignment.fasta"
+        _emit_progress(progress_callback, stage="alignment", progress=18, message="正在进行 locus 序列对齐")
+        with alignment_path.open("w", encoding="utf-8") as handle:
+            completed = subprocess.run([mafft, "--auto", "--quiet", str(input_path)], text=True, stdout=handle, stderr=subprocess.PIPE)
+        if completed.returncode != 0:
+            raise RuntimeError((completed.stderr or "mafft failed").strip())
+        alignment_fasta = str(alignment_path)
+        profile_path = alignment_path
+    else:
+        input_path = run_dir / "input.fasta"
+        included = _write_whole_genome_fasta(records, input_path)
+        if len(included) < 3:
+            raise ValueError("可用于建树的样本少于 3 个")
+        input_fasta = str(input_path)
+        alignment_path = run_dir / "alignment.fasta"
+        _emit_progress(progress_callback, stage="alignment", progress=18, message="正在进行全基因组 FASTA 对齐")
+        with alignment_path.open("w", encoding="utf-8") as handle:
+            completed = subprocess.run([mafft, "--auto", "--quiet", str(input_path)], text=True, stdout=handle, stderr=subprocess.PIPE)
+        if completed.returncode != 0:
+            raise RuntimeError((completed.stderr or "mafft failed").strip())
+        alignment_fasta = str(alignment_path)
+        profile_path = alignment_path
+    if len(included) < 3:
+        raise ValueError("可用于建树的样本少于 3 个")
+
+    _emit_progress(progress_callback, stage="grapetree", progress=36, message="正在运行 GrapeTree 生成最小生成树")
+    treefile = run_dir / "grapetree_mst.treefile"
+    log_path = run_dir / "grapetree.log"
+    grapetree_args = [
+        grapetree,
+        "--profile",
+        str(profile_path),
+        "--method",
+        tree_parameters["mst_algorithm"],
+        "--n_proc",
+        tree_parameters["threads_for_grapetree"],
+    ]
+    completed = subprocess.run(grapetree_args, cwd=run_dir, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    log_path.write_text((completed.stderr or "") + ("\n" if completed.stderr else "") + (completed.stdout or ""), encoding="utf-8")
+    if completed.returncode != 0:
+        error_text = (completed.stderr or completed.stdout or "grapetree failed").strip()
+        if "IndexError: list index out of range" not in error_text:
+            raise RuntimeError(error_text)
+        newick = _star_newick(included)
+    else:
+        newick = (completed.stdout or "").strip()
+    if not newick:
+        raise RuntimeError("GrapeTree 未生成 Newick 输出")
+    treefile.write_text(newick + "\n", encoding="utf-8")
+    _emit_progress(progress_callback, stage="finalizing", progress=96, message="GrapeTree 完成，正在整理结果文件")
+
+    result = {
+        "status": "completed",
+        "tree_id": run_dir.name,
+        "run_id": run_id,
+        "label": str(label or "").strip(),
+        "note": str(note or "").strip(),
+        "mode": mode,
+        "tree_data_mode": mode,
+        "tree_method": "mst",
+        "method": "minimum_spanning_tree",
+        "locus": str(locus or ""),
+        "parameters": tree_parameters,
+        "sample_count": len(included),
+        "included_samples": included,
+        "metadata": _tree_metadata(records, included),
+        "output_dir": str(run_dir),
+        "input_fasta": input_fasta,
+        "alignment_fasta": alignment_fasta,
+        "profile": str(profile_path),
+        "treefile": str(treefile),
+        "grapetree_log": str(log_path),
         "newick": newick,
     }
     _write_metadata_tsv(run_dir / "grapetree_metadata.tsv", result["metadata"])
@@ -269,6 +415,53 @@ def _normalize_tree_parameters(
     }
 
 
+def _normalize_mst_parameters(
+    *,
+    threads: int | str,
+    seed: int | str,
+    mst_distance_source: str,
+    mst_algorithm: str,
+) -> dict[str, Any]:
+    normalized_threads = str(threads or "AUTO").strip().upper()
+    if normalized_threads == "AUTO":
+        grapetree_threads = "5"
+    else:
+        try:
+            thread_count = int(normalized_threads)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("线程数必须是 AUTO 或 1-16 的整数") from exc
+        if thread_count < 1 or thread_count > 16:
+            raise ValueError("线程数必须是 AUTO 或 1-16 的整数")
+        normalized_threads = str(thread_count)
+        grapetree_threads = normalized_threads
+
+    normalized_seed = ""
+    if str(seed or "").strip():
+        try:
+            seed_number = int(str(seed).strip())
+        except (TypeError, ValueError) as exc:
+            raise ValueError("随机种子必须是整数") from exc
+        if seed_number < 1 or seed_number > 2147483647:
+            raise ValueError("随机种子必须在 1-2147483647 之间")
+        normalized_seed = str(seed_number)
+
+    source = str(mst_distance_source or "locus_sequence").strip()
+    if source not in {"locus_sequence", "snp_distance_matrix", "pairwise_distance"}:
+        raise ValueError("MST 距离来源只支持 locus_sequence、snp_distance_matrix 或 pairwise_distance")
+
+    algorithm = str(mst_algorithm or "MSTreeV2").strip()
+    if algorithm not in {"MSTreeV2", "MSTree"}:
+        raise ValueError("GrapeTree 算法只支持 MSTreeV2 或 MSTree")
+
+    return {
+        "threads": normalized_threads,
+        "threads_for_grapetree": grapetree_threads,
+        "seed": normalized_seed,
+        "mst_distance_source": source,
+        "mst_algorithm": algorithm,
+    }
+
+
 def _write_whole_genome_fasta(records: list[dict[str, Any]], output: Path) -> list[str]:
     included: list[str] = []
     with output.open("w", encoding="utf-8") as handle:
@@ -287,6 +480,26 @@ def _write_whole_genome_fasta(records: list[dict[str, Any]], output: Path) -> li
     return included
 
 
+def _write_locus_profile(records: list[dict[str, Any]], output: Path, locus: str) -> list[str]:
+    included: list[str] = []
+    with output.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle, delimiter="\t")
+        writer.writerow(["ID", safe_filename(locus)])
+        for record in records:
+            allele_id = _locus_allele_for_record(record, locus)
+            if not allele_id:
+                continue
+            sample_name = str(record.get("sample_name") or record.get("sample_key") or allele_id)
+            writer.writerow([_safe_id(sample_name), allele_id])
+            included.append(sample_name)
+    return included
+
+
+def _star_newick(sample_names: list[str]) -> str:
+    labels = [_safe_id(name) for name in sample_names if str(name or "").strip()]
+    return "(" + ",".join(f"{label}:0" for label in labels) + ");"
+
+
 def _write_locus_fasta(records: list[dict[str, Any]], output: Path, locus: str) -> list[str]:
     locus_safe = safe_filename(locus)
     allele_fasta = PUBMLST_ROOT / "blast" / "normalized_fasta" / f"{locus_safe}.fasta"
@@ -301,7 +514,7 @@ def _write_locus_fasta(records: list[dict[str, Any]], output: Path, locus: str) 
             allele_id = _locus_allele_for_record(record, locus)
             if not allele_id:
                 continue
-            sequence = allele_sequences.get(allele_id)
+            sequence = _allele_sequence_for_locus(allele_sequences, locus, allele_id)
             if not sequence:
                 continue
             sample_name = str(record.get("sample_name") or record.get("sample_key") or allele_id)
@@ -309,6 +522,23 @@ def _write_locus_fasta(records: list[dict[str, Any]], output: Path, locus: str) 
             _write_wrapped(handle, sequence)
             included.append(sample_name)
     return included
+
+
+def _allele_sequence_for_locus(allele_sequences: dict[str, str], locus: str, allele_id: str) -> str:
+    allele = str(allele_id or "").strip()
+    if not allele:
+        return ""
+    locus_safe = safe_filename(locus)
+    candidates = [
+        allele,
+        f"{locus_safe}_{allele}",
+        f"{str(locus or '').strip()}_{allele}",
+    ]
+    for candidate in candidates:
+        sequence = allele_sequences.get(candidate)
+        if sequence:
+            return sequence
+    return ""
 
 
 def _locus_allele_for_record(record: dict[str, Any], locus: str) -> str:

@@ -32,7 +32,6 @@
           <aside id="app-sidebar" class="app-sidebar">
             <div class="app-brand">
               <p class="eyebrow">临床基因组工作台</p>
-              <p class="app-brand-copy">脑膜炎奈瑟基因组数据库用于维护样本主档、基因组 fasta、耐药毒力摘要、审核发布与版本追踪。</p>
             </div>
 
             <div class="app-user-chip-wrap">
@@ -60,13 +59,6 @@
                 <span>
                   <strong>审核与版本</strong>
                   <small>主库发布与申请审核</small>
-                </span>
-              </button>
-              <button id="user-management-nav-button" class="tab-button app-nav-button" type="button" data-tab-target="user-management-tab" hidden>
-                <span class="app-nav-icon material-symbols-outlined" aria-hidden="true">manage_accounts</span>
-                <span>
-                  <strong>用户管理</strong>
-                  <small>账号、角色与机构维护</small>
                 </span>
               </button>
               <button class="tab-button app-nav-button" type="button" data-tab-target="knowledge-base-tab">
@@ -97,6 +89,13 @@
                   <small>主档字段与录入规则</small>
                 </span>
               </button>
+              <button id="user-management-nav-button" class="tab-button app-nav-button app-nav-admin-button" type="button" data-tab-target="user-management-tab" hidden>
+                <span class="app-nav-icon material-symbols-outlined" aria-hidden="true">manage_accounts</span>
+                <span>
+                  <strong>用户管理</strong>
+                  <small>账号、角色与机构维护</small>
+                </span>
+              </button>
             </nav>
 
             <section class="app-sidebar-note standalone-session-form account-session-panel" aria-label="当前登录账户">
@@ -113,27 +112,6 @@
                 <span id="session-scope-note">正在读取权限</span>
               </div>
               <div class="account-actions-row">
-                <details class="account-switcher">
-                  <summary>身份</summary>
-                  <form id="session-switch-form" class="account-switch-form">
-                    <label>
-                      <span>用户</span>
-                      <input id="session-edit-username" name="username" autocomplete="username">
-                    </label>
-                    <label>
-                      <span>角色</span>
-                      <select id="session-edit-role" name="role">
-                        <option value="admin">管理员</option>
-                        <option value="user">普通用户</option>
-                      </select>
-                    </label>
-                    <label>
-                      <span>机构</span>
-                      <input id="session-edit-group" name="group_name" autocomplete="organization">
-                    </label>
-                    <button class="primary-button account-save-button" type="submit">保存身份</button>
-                  </form>
-                </details>
                 <button id="logout-button" class="ghost-button account-logout-button" type="button">退出</button>
               </div>
             </section>
@@ -793,26 +771,48 @@
           <div>
             <p class="section-kicker">进化树</p>
             <h2 id="database-tree-title">构建进化树</h2>
-            <p class="field-note">基于当前多选样本生成最大似然树；全基因组使用样本 fasta，locus 模式使用 PubMLST allele best-hit。</p>
+            <p class="field-note">基于当前选中样本构建系统发育或聚类关系图。Locus 模式使用 allele best-hit 或指定基因序列；全基因组模式使用样本 fasta 进行比对。支持最大似然树和基于 grapetree 的最小生成树。</p>
           </div>
           <button id="close-database-tree-modal" class="ghost-button" type="button">关闭</button>
         </div>
         <form id="database-tree-form" class="admin-form database-tree-form">
           <section class="form-section wide database-form-card">
             <div class="database-tree-selected" id="database-tree-selected-summary"></div>
-            <div class="database-tree-mode-grid" role="radiogroup" aria-label="建树类型">
+            <div class="database-tree-choice-group">
+              <div class="form-section-head compact"><div><h3>选择数据来源</h3><p class="field-note">先决定使用单个 locus 还是全基因组 fasta。</p></div></div>
+            </div>
+            <div class="database-tree-mode-grid" role="radiogroup" aria-label="数据来源">
               <label class="database-tree-mode-card">
-                <input type="radio" name="database_tree_mode" value="locus" checked>
+                <input type="radio" name="database_tree_data_mode" value="locus" checked>
                 <span>
-                  <strong>Locus 最大似然树</strong>
-                  <small>输入 abcZ、porA 等 locus，从 allele best-hit 提取序列。</small>
+                  <strong>Locus 模式</strong>
+                  <small>使用 abcZ、porA 等 locus，从 allele best-hit 提取序列或等位基因信息。</small>
                 </span>
               </label>
               <label class="database-tree-mode-card">
-                <input type="radio" name="database_tree_mode" value="whole_genome">
+                <input type="radio" name="database_tree_data_mode" value="whole_genome">
                 <span>
-                  <strong>全基因组最大似然树</strong>
-                  <small>使用完整 fasta 拼接比对，适合少量样本快速比较。</small>
+                  <strong>全基因组模式</strong>
+                  <small>使用完整 fasta 进行全基因组比对，适合少量样本的精细比较。</small>
+                </span>
+              </label>
+            </div>
+            <div class="database-tree-choice-group">
+              <div class="form-section-head compact"><div><h3>选择构树方法</h3><p class="field-note">再决定生成系统发育树还是聚类关系图。</p></div></div>
+            </div>
+            <div class="database-tree-mode-grid" role="radiogroup" aria-label="构树方法">
+              <label class="database-tree-mode-card">
+                <input type="radio" name="database_tree_method" value="ml" checked>
+                <span>
+                  <strong>最大似然树</strong>
+                  <small>基于序列比对结果构建 ML tree，适合系统发育关系展示。</small>
+                </span>
+              </label>
+              <label class="database-tree-mode-card">
+                <input type="radio" name="database_tree_method" value="mst">
+                <span>
+                  <strong>最小生成树</strong>
+                  <small>使用 grapetree 构建 MST，适合展示样本之间的等位基因差异或距离关系。</small>
                 </span>
               </label>
             </div>
@@ -822,10 +822,12 @@
                 <input id="database_tree_locus" value="abcZ" list="database-tree-locus-options" placeholder="例如 abcZ、adk、porA">
                 <datalist id="database-tree-locus-options"></datalist>
                 <div id="database-tree-locus-suggestions" class="database-tree-locus-suggestions"></div>
+                <small id="database-tree-locus-note" class="field-note">Locus 模式将使用当前样本的 allele best-hit 提取序列或等位基因信息。</small>
               </label>
               <label><span>树名称</span><input id="database_tree_label" placeholder="例如 2026-05 ST-11 聚集复核"></label>
             </div>
-            <div class="database-tree-parameter-grid" aria-label="Grapetree 建树参数">
+            <div id="database-tree-mode-note" class="database-tree-method-note"></div>
+            <div id="database-tree-ml-parameters" class="database-tree-parameter-grid" aria-label="最大似然树参数">
               <label>
                 <span>替换模型</span>
                 <select id="database_tree_model">
@@ -861,15 +863,74 @@
                 <input id="database_tree_seed" inputmode="numeric" placeholder="可选">
               </label>
             </div>
+            <div id="database-tree-mst-parameters" class="database-tree-parameter-grid hidden" aria-label="最小生成树参数">
+              <label id="database-tree-mst-distance-field">
+                <span>MST 距离来源</span>
+                <select id="database_tree_mst_distance">
+                  <option value="snp_distance_matrix">SNP distance matrix</option>
+                  <option value="pairwise_distance">pairwise distance</option>
+                </select>
+                <small class="field-note">SNP distance matrix 适合已有核心 SNP 距离矩阵的全基因组比较；pairwise distance 是从序列或距离输入逐对计算的通用距离。</small>
+              </label>
+              <label>
+                <span>grapetree 算法</span>
+                <select id="database_tree_mst_algorithm">
+                  <option value="MSTreeV2">MSTreeV2</option>
+                  <option value="MSTree">MSTree</option>
+                </select>
+              </label>
+              <label>
+                <span>线程</span>
+                <select id="database_tree_mst_threads">
+                  <option value="AUTO">AUTO</option>
+                  <option value="1">1</option>
+                  <option value="2">2</option>
+                  <option value="4">4</option>
+                  <option value="6">6</option>
+                  <option value="8">8</option>
+                </select>
+              </label>
+              <label>
+                <span>随机种子</span>
+                <input id="database_tree_mst_seed" inputmode="numeric" placeholder="可选">
+              </label>
+            </div>
             <div class="form-row">
               <label class="wide"><span>备注</span><textarea id="database_tree_note" rows="2" placeholder="记录建树目的、样本选择范围或复核结论"></textarea></label>
             </div>
           </section>
           <div class="modal-form-actions">
             <button class="ghost-button" id="cancel-database-tree" type="button">取消</button>
+            <button class="ghost-button" id="reset-database-tree" type="button">重置参数</button>
+            <button class="ghost-button" id="save-database-tree-template" type="button">保存参数模板</button>
             <button id="submit-database-tree" class="primary-button" type="submit">开始构建</button>
           </div>
         </form>
+      </section>
+    </div>
+
+    <div id="database-tree-confirm-modal" class="browser-modal hidden" aria-hidden="true">
+      <div id="database-tree-confirm-backdrop" class="browser-backdrop"></div>
+      <section class="browser-panel detail-modal-panel database-tree-confirm-panel" role="dialog" aria-modal="true" aria-labelledby="database-tree-confirm-title">
+        <div class="panel-head compact">
+          <div>
+            <p class="section-kicker">提交确认</p>
+            <h2 id="database-tree-confirm-title">确认开始构建</h2>
+            <p class="field-note">任务提交后将进入后台队列，结果会写入进化树历史记录。</p>
+          </div>
+          <button id="close-database-tree-confirm-modal" class="ghost-button" type="button">关闭</button>
+        </div>
+        <div class="database-tree-confirm-body">
+          <div id="database-tree-confirm-summary" class="database-tree-confirm-summary"></div>
+          <div class="database-tree-confirm-note">
+            <strong>影响范围</strong>
+            <span>本次操作不会修改样本主库；只会生成树文件、元数据和任务日志。</span>
+          </div>
+          <div class="modal-form-actions">
+            <button class="ghost-button" id="cancel-database-tree-confirm" type="button">取消</button>
+            <button id="confirm-database-tree-submit" class="primary-button" type="button">确认构建</button>
+          </div>
+        </div>
       </section>
     </div>
 
