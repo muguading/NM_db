@@ -973,17 +973,14 @@ async function restorePubmlstSnapshot(versionId) {
     button.disabled = true;
     button.textContent = "正在回退...";
   }
-  beginKnowledgeProgress(12);
   renderKnowledgeOperationResult(
     "正在回退 PubMLST 版本",
     `正在回退到 ${versionId}。系统会先保存当前状态作为保护快照，然后重建 PubMLST 资产。`,
     [],
-    { percent: state.knowledgeProgressValue, stage: "准备版本回退" },
+    { indeterminate: true, stage: "正在处理", statusText: "处理中" },
   );
-  animateKnowledgeProgress(88);
   try {
     const result = await requestJson(`/api/knowledge/pubmlst/versions/${encodeURIComponent(versionId)}/restore`, { method: "POST", body: {}, silent: true });
-    finishKnowledgeProgress();
     state.knowledge = result.knowledge || state.knowledge;
     renderKnowledge();
     const restoredLabel = result.restore?.restored_version?.version_label || versionId;
@@ -8579,15 +8576,19 @@ function renderKnowledgeOperationResult(title, message, details, progress) {
   const percent = Math.max(0, Math.min(100, Number(progress?.percent || 0)));
   const completed = Number(progress?.completed || 0);
   const total = Number(progress?.total || 0);
-  const progressText = total > 0 ? `${completed}/${total}` : `${Math.round(percent)}%`;
+  const indeterminate = Boolean(progress?.indeterminate);
+  const progressText = progress?.statusText
+    || (total > 0 ? `${completed}/${total} · ${Math.round(percent)}%` : `${Math.round(percent)}%`);
   target.className = "operation-result-card";
   target.innerHTML = `
     <div class="operation-result-head"><strong>${escapeHtml(title)}</strong></div>
     <p>${escapeHtml(message)}</p>
     ${progress ? `
       <div class="knowledge-progress-block">
-        <div class="knowledge-progress-label"><span>${escapeHtml(progress.stage || "处理中")}</span><b>${escapeHtml(progressText)} · ${Math.round(percent)}%</b></div>
-        <div class="queue-progress-track knowledge-progress-track"><div class="queue-progress-fill knowledge-progress-fill" style="width:${Math.max(4, percent)}%"></div></div>
+        <div class="knowledge-progress-label"><span>${escapeHtml(progress.stage || "处理中")}</span><b>${escapeHtml(progressText)}</b></div>
+        <div class="queue-progress-track knowledge-progress-track ${indeterminate ? "is-indeterminate" : ""}">
+          <div class="queue-progress-fill knowledge-progress-fill" ${indeterminate ? "" : `style="width:${Math.max(4, percent)}%"`}></div>
+        </div>
       </div>
     ` : ""}
     ${Array.isArray(details) && details.length ? `<ul>${details.slice(0, 12).map((item) => `<li>${escapeHtml(item.locus || item.safe_name || "-")} · ${escapeHtml(String(item.previous_allele_count || 0))} → ${escapeHtml(item.allele_count == null ? "待同步" : String(item.allele_count || 0))}</li>`).join("")}</ul>` : ""}

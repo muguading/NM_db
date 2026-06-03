@@ -1738,6 +1738,22 @@ body {
   transition: width 220ms ease;
 }
 
+.knowledge-progress-track.is-indeterminate .knowledge-progress-fill {
+  width: 34%;
+  min-width: 96px;
+  animation: knowledge-indeterminate-progress 1.25s ease-in-out infinite;
+}
+
+@keyframes knowledge-indeterminate-progress {
+  0% {
+    transform: translateX(-120%);
+  }
+
+  100% {
+    transform: translateX(320%);
+  }
+}
+
 .database-batch-preview-card {
   gap: 14px;
 }
