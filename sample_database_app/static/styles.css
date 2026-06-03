@@ -1731,7 +1731,6 @@ body {
 .knowledge-progress-fill {
   display: block;
   height: 100%;
-  min-width: 8px;
   border-radius: inherit;
   background: linear-gradient(90deg, rgba(72, 111, 168, 0.92), rgba(90, 128, 184, 0.98));
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.18) inset;
@@ -21959,12 +21958,37 @@ pre {
 }
 
 #knowledge-base-tab .pubmlst-version-toggle {
-  min-height: 30px;
-  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid rgba(32, 55, 88, 0.22);
   border-radius: 6px;
+  background: #ffffff;
+  color: var(--ink);
   font-size: 0.72rem;
   font-weight: 800;
+  line-height: 1;
+  box-shadow: 0 1px 2px rgba(32, 55, 88, 0.06);
   white-space: nowrap;
+  cursor: pointer;
+}
+
+#knowledge-base-tab .pubmlst-version-toggle:hover {
+  border-color: rgba(32, 55, 88, 0.34);
+  background: #f8fafc;
+}
+
+#knowledge-base-tab .pubmlst-version-toggle b {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: rgba(35, 54, 88, 0.08);
+  color: var(--ink-soft);
+  font-size: 0.76rem;
 }
 
 #knowledge-base-tab .pubmlst-version-list {

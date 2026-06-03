@@ -6561,8 +6561,9 @@ function PubmlstVersionPanel(versions) {
           <strong>版本控制</strong>
           <span>${rows.length ? `最近 ${rows.length} 个快照` : "尚未保存 PubMLST 版本"}</span>
         </div>
-        <button class="resistance-button resistance-button-secondary pubmlst-version-toggle" type="button" data-pubmlst-version-toggle aria-expanded="${!collapsed}" aria-controls="pubmlst-version-list">
-          ${collapsed ? "展开版本" : "收起版本"}
+        <button class="pubmlst-version-toggle" type="button" data-pubmlst-version-toggle aria-expanded="${!collapsed}" aria-controls="pubmlst-version-list">
+          <span>${collapsed ? "展开版本" : "收起版本"}</span>
+          <b aria-hidden="true">${collapsed ? "↓" : "↑"}</b>
         </button>
       </div>
       <div id="pubmlst-version-list" class="pubmlst-version-list" ${collapsed ? "hidden" : ""}>
@@ -8589,7 +8590,7 @@ function renderKnowledgeOperationResult(title, message, details, progress) {
   const total = Number(progress?.total || 0);
   const indeterminate = Boolean(progress?.indeterminate);
   const progressText = progress?.statusText
-    || (total > 0 ? `${completed}/${total} · ${Math.round(percent)}%` : `${Math.round(percent)}%`);
+    || (indeterminate ? "处理中" : total > 0 ? `${completed}/${total}` : `${Math.round(percent)}%`);
   target.className = "operation-result-card";
   target.innerHTML = `
     <div class="operation-result-head"><strong>${escapeHtml(title)}</strong></div>
@@ -8598,7 +8599,7 @@ function renderKnowledgeOperationResult(title, message, details, progress) {
       <div class="knowledge-progress-block">
         <div class="knowledge-progress-label"><span>${escapeHtml(progress.stage || "处理中")}</span><b>${escapeHtml(progressText)}</b></div>
         <div class="queue-progress-track knowledge-progress-track ${indeterminate ? "is-indeterminate" : ""}">
-          <div class="queue-progress-fill knowledge-progress-fill" ${indeterminate ? "" : `style="width:${Math.max(4, percent)}%"`}></div>
+          <div class="queue-progress-fill knowledge-progress-fill" ${indeterminate ? "" : `style="width:${percent}%"`}></div>
         </div>
       </div>
     ` : ""}
