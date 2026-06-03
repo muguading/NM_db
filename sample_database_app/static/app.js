@@ -25,6 +25,7 @@ const state = {
   activeKnowledgeTab: "pubmlst",
   knowledgeSearch: "",
   pubmlstVersionsCollapsed: false,
+  pendingPubmlstDeleteVersionId: "",
   amrKnowledgeSearch: "",
   amrFilters: {},
   amrSortKey: "gene",
@@ -374,9 +375,21 @@ function bindDatabasePanel() {
       deleteFoldedPubmlstSnapshots(deleteFoldedPubmlstButton.dataset.pubmlstDeleteFolded || "");
       return;
     }
+    const confirmDeletePubmlstButton = event.target.closest("[data-pubmlst-delete-confirm]");
+    if (confirmDeletePubmlstButton) {
+      deletePubmlstSnapshot(confirmDeletePubmlstButton.dataset.pubmlstDeleteConfirm || "");
+      return;
+    }
+    const cancelDeletePubmlstButton = event.target.closest("[data-pubmlst-delete-cancel]");
+    if (cancelDeletePubmlstButton) {
+      state.pendingPubmlstDeleteVersionId = "";
+      renderKnowledge();
+      return;
+    }
     const deletePubmlstButton = event.target.closest("[data-pubmlst-delete]");
     if (deletePubmlstButton) {
-      deletePubmlstSnapshot(deletePubmlstButton.dataset.pubmlstDelete || "");
+      state.pendingPubmlstDeleteVersionId = deletePubmlstButton.dataset.pubmlstDelete || "";
+      renderKnowledge();
       return;
     }
     const searchButton = event.target.closest("[data-amr-search-submit]");
@@ -1030,17 +1043,12 @@ async function deletePubmlstSnapshot(versionId) {
     showToast("PubMLST 更新中，暂不能删除版本");
     return;
   }
-  if (!(await appConfirm({
-    title: "删除 PubMLST 版本",
-    message: "当前库不会变化，但该版本记录会被移除。",
-    subject: versionId,
-    detail: "删除后无法从版本列表回到这条记录。",
-    confirmText: "删除版本",
-  }))) return;
-  const button = $(`[data-pubmlst-delete="${CSS.escape(versionId)}"]`);
+  const button = $(`[data-pubmlst-delete-confirm="${CSS.escape(versionId)}"]`);
   if (button) button.disabled = true;
   try {
+    if (button) button.textContent = "正在删除...";
     const result = await requestJson(`/api/knowledge/pubmlst/versions/${encodeURIComponent(versionId)}`, { method: "DELETE", body: {} });
+    state.pendingPubmlstDeleteVersionId = "";
     state.knowledge = result.knowledge || state.knowledge;
     renderKnowledge();
     showToast(`PubMLST 版本已删除：${versionId}`);
@@ -6554,6 +6562,7 @@ function PubmlstOverview({ knowledge, topLoci, recentUpdates, totalAlleles, dnaL
 function PubmlstVersionPanel(versions) {
   const rows = Array.isArray(versions) ? versions.slice(0, 6) : [];
   const collapsed = Boolean(state.pubmlstVersionsCollapsed);
+  const pendingDeleteVersionId = String(state.pendingPubmlstDeleteVersionId || "");
   return `
     <section class="pubmlst-version-panel ${collapsed ? "is-collapsed" : ""}" aria-label="PubMLST 版本控制">
       <div class="pubmlst-version-head">
@@ -6582,7 +6591,10 @@ function PubmlstVersionPanel(versions) {
             <div class="pubmlst-version-actions">
               <button class="resistance-button resistance-button-secondary" type="button" data-pubmlst-restore="${escapeAttr(item.version_id || "")}" ${index === 0 ? "disabled" : ""}>${index === 0 ? "当前最近" : "回退到此版本"}</button>
               ${item.folded_count ? `<button class="resistance-button resistance-button-secondary" type="button" data-pubmlst-delete-folded="${escapeAttr((item.folded_versions || []).map((version) => version.version_id).filter(Boolean).join("|"))}">删除折叠项</button>` : ""}
-              <button class="resistance-button resistance-button-secondary" type="button" data-pubmlst-delete="${escapeAttr(item.version_id || "")}">删除</button>
+              ${pendingDeleteVersionId === String(item.version_id || "")
+                ? `<button class="resistance-button resistance-button-danger" type="button" data-pubmlst-delete-confirm="${escapeAttr(item.version_id || "")}">确认删除</button>
+                   <button class="resistance-button resistance-button-secondary" type="button" data-pubmlst-delete-cancel="${escapeAttr(item.version_id || "")}">取消</button>`
+                : `<button class="resistance-button resistance-button-secondary" type="button" data-pubmlst-delete="${escapeAttr(item.version_id || "")}">删除</button>`}
             </div>
           </article>
         `).join("") || `<article class="pubmlst-version-empty">点击“保存当前版本”先建立基线；之后每次 PubMLST 更新完成都会自动生成快照。</article>`}

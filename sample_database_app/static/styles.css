@@ -22168,6 +22168,11 @@ pre {
   background: #f8fafc;
 }
 
+#knowledge-base-tab .resistance-button:disabled {
+  opacity: 0.58;
+  cursor: not-allowed;
+}
+
 #knowledge-base-tab .resistance-button-danger {
   border-color: rgba(185, 28, 28, 0.28);
   color: #991b1b;
