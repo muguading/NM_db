@@ -21,6 +21,7 @@ from .pubmlst_knowledge import DEFAULT_ROOT as PUBMLST_DEFAULT_ROOT
 from .pubmlst_knowledge import (
     PubmlstOperationCancelled,
     build_pubmlst_overview,
+    delete_pubmlst_version,
     preview_pubmlst_updates,
     restore_pubmlst_version,
     snapshot_pubmlst_version,
@@ -1152,6 +1153,44 @@ def create_app() -> Flask:
         overview = result.get("overview") or build_pubmlst_overview()
         overview["amr_sites"] = build_amr_site_knowledge()
         return jsonify({"status": "ok", "restore": result, "knowledge": overview})
+
+    @app.delete("/api/knowledge/pubmlst/versions/<path:version_id>")
+    def delete_pubmlst_snapshot(version_id: str):
+        ensure_admin_session()
+        with pubmlst_jobs_lock:
+            active_jobs = [job for job in pubmlst_jobs.values() if job.get("status") in {"queued", "running", "cancelling"}]
+        if active_jobs:
+            raise ValidationError("PubMLST 更新任务正在运行，不能同时删除版本")
+        try:
+            result = delete_pubmlst_version(version_id=version_id, operator=current_user()["username"])
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+        overview = build_pubmlst_overview()
+        overview["amr_sites"] = build_amr_site_knowledge()
+        return jsonify({"status": "ok", "delete": result, "knowledge": overview})
+
+    @app.delete("/api/knowledge/pubmlst/versions")
+    def delete_pubmlst_snapshots():
+        ensure_admin_session()
+        payload = request.get_json(silent=True) or {}
+        version_ids = [str(item or "").strip() for item in (payload.get("version_ids") or []) if str(item or "").strip()]
+        if not version_ids:
+            raise ValidationError("请选择要删除的 PubMLST 版本")
+        with pubmlst_jobs_lock:
+            active_jobs = [job for job in pubmlst_jobs.values() if job.get("status") in {"queued", "running", "cancelling"}]
+        if active_jobs:
+            raise ValidationError("PubMLST 更新任务正在运行，不能同时删除版本")
+        deleted = []
+        for version_id in version_ids:
+            try:
+                deleted.append(delete_pubmlst_version(version_id=version_id, operator=current_user()["username"]))
+            except FileNotFoundError:
+                continue
+            except ValueError as exc:
+                raise ValidationError(str(exc)) from exc
+        overview = build_pubmlst_overview()
+        overview["amr_sites"] = build_amr_site_knowledge()
+        return jsonify({"status": "ok", "deleted": deleted, "knowledge": overview})
 
     def copy_pubmlst_job(job_id: str) -> dict[str, Any]:
         with pubmlst_jobs_lock:

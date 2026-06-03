@@ -356,6 +356,16 @@ function bindDatabasePanel() {
       restorePubmlstSnapshot(restorePubmlstButton.dataset.pubmlstRestore || "");
       return;
     }
+    const deleteFoldedPubmlstButton = event.target.closest("[data-pubmlst-delete-folded]");
+    if (deleteFoldedPubmlstButton) {
+      deleteFoldedPubmlstSnapshots(deleteFoldedPubmlstButton.dataset.pubmlstDeleteFolded || "");
+      return;
+    }
+    const deletePubmlstButton = event.target.closest("[data-pubmlst-delete]");
+    if (deletePubmlstButton) {
+      deletePubmlstSnapshot(deletePubmlstButton.dataset.pubmlstDelete || "");
+      return;
+    }
     const searchButton = event.target.closest("[data-amr-search-submit]");
     if (searchButton) {
       state.amrKnowledgeSearch = ($("#knowledge-amr-search")?.value || "").trim().toLowerCase();
@@ -950,6 +960,49 @@ async function restorePubmlstSnapshot(versionId) {
     showToast(`PubMLST 已回退：${result.restore?.restored_version?.version_label || versionId}`);
   } catch (error) {
     renderKnowledgeOperationResult("PubMLST 回退失败", error.message || "无法恢复该版本。", [], null);
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+async function deletePubmlstSnapshot(versionId) {
+  if (!versionId) return;
+  if (isPubmlstJobActive(state.pubmlstJob)) {
+    showToast("PubMLST 更新中，暂不能删除版本");
+    return;
+  }
+  if (!window.confirm(`确认删除 PubMLST 版本 ${versionId}？当前库不会变化，但该版本记录会被移除。`)) return;
+  const button = $(`[data-pubmlst-delete="${CSS.escape(versionId)}"]`);
+  if (button) button.disabled = true;
+  try {
+    const result = await requestJson(`/api/knowledge/pubmlst/versions/${encodeURIComponent(versionId)}`, { method: "DELETE", body: {} });
+    state.knowledge = result.knowledge || state.knowledge;
+    renderKnowledge();
+    showToast(`PubMLST 版本已删除：${versionId}`);
+  } catch (error) {
+    renderKnowledgeOperationResult("PubMLST 版本删除失败", error.message || "无法删除该版本。", [], null);
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+async function deleteFoldedPubmlstSnapshots(versionIdsText) {
+  const versionIds = String(versionIdsText || "").split("|").map((item) => item.trim()).filter(Boolean);
+  if (!versionIds.length) return;
+  if (isPubmlstJobActive(state.pubmlstJob)) {
+    showToast("PubMLST 更新中，暂不能删除版本");
+    return;
+  }
+  if (!window.confirm(`确认删除 ${versionIds.length} 个已折叠的重复 PubMLST 版本？`)) return;
+  const button = $(`[data-pubmlst-delete-folded="${CSS.escape(versionIdsText)}"]`);
+  if (button) button.disabled = true;
+  try {
+    const result = await requestJson("/api/knowledge/pubmlst/versions", { method: "DELETE", body: { version_ids: versionIds } });
+    state.knowledge = result.knowledge || state.knowledge;
+    renderKnowledge();
+    showToast(`已删除 ${result.deleted?.length || versionIds.length} 个折叠版本`);
+  } catch (error) {
+    renderKnowledgeOperationResult("PubMLST 折叠版本删除失败", error.message || "无法删除折叠版本。", [], null);
   } finally {
     if (button) button.disabled = false;
   }
@@ -6430,7 +6483,7 @@ function PubmlstVersionPanel(versions) {
           <article class="pubmlst-version-card ${index === 0 ? "is-latest" : ""}">
             <div>
               <strong>${escapeHtml(item.version_label || item.version_id || "-")}</strong>
-              <span>${escapeHtml([item.reason, item.operator, formatDateTime(item.created_at)].filter(Boolean).join(" · "))}</span>
+              <span>${escapeHtml([item.reason, item.operator, formatDateTime(item.created_at), item.folded_count ? `已折叠 ${item.folded_count} 个重复版本` : ""].filter(Boolean).join(" · "))}</span>
             </div>
             <div class="pubmlst-version-metrics">
               <span>Loci ${escapeHtml(formatNumber(Number(item.locus_count || 0)))}</span>
@@ -6438,7 +6491,11 @@ function PubmlstVersionPanel(versions) {
               <span>变更 ${escapeHtml(formatNumber(Number(item.changed_file_count || 0)))}</span>
               ${Number(item.deleted_file_count || 0) ? `<span>删除 ${escapeHtml(formatNumber(Number(item.deleted_file_count || 0)))}</span>` : ""}
             </div>
-            <button class="resistance-button resistance-button-secondary" type="button" data-pubmlst-restore="${escapeAttr(item.version_id || "")}" ${index === 0 ? "disabled" : ""}>${index === 0 ? "当前最近" : "回退到此版本"}</button>
+            <div class="pubmlst-version-actions">
+              <button class="resistance-button resistance-button-secondary" type="button" data-pubmlst-restore="${escapeAttr(item.version_id || "")}" ${index === 0 ? "disabled" : ""}>${index === 0 ? "当前最近" : "回退到此版本"}</button>
+              ${item.folded_count ? `<button class="resistance-button resistance-button-secondary" type="button" data-pubmlst-delete-folded="${escapeAttr((item.folded_versions || []).map((version) => version.version_id).filter(Boolean).join("|"))}">删除折叠项</button>` : ""}
+              <button class="resistance-button resistance-button-secondary" type="button" data-pubmlst-delete="${escapeAttr(item.version_id || "")}">删除</button>
+            </div>
           </article>
         `).join("") || `<article class="pubmlst-version-empty">点击“保存当前版本”先建立基线；之后每次 PubMLST 更新完成都会自动生成快照。</article>`}
       </div>

@@ -76,17 +76,25 @@ def list_pubmlst_versions(root: Path = DEFAULT_ROOT, *, limit: int = 20) -> list
     if not version_root.is_dir():
         return []
     versions: list[dict[str, Any]] = []
-    seen_fingerprints: set[str] = set()
+    version_by_fingerprint: dict[str, dict[str, Any]] = {}
     for meta_path in sorted(version_root.glob("*/version.json"), key=lambda item: item.stat().st_mtime, reverse=True):
         try:
             payload = _read_json(meta_path)
             if not payload:
                 continue
             fingerprint = _pubmlst_version_fingerprint(payload)
-            if fingerprint in seen_fingerprints:
+            if fingerprint in version_by_fingerprint:
+                folded = _public_pubmlst_version_payload(payload)
+                folded.pop("folded_versions", None)
+                visible = version_by_fingerprint[fingerprint]
+                visible.setdefault("folded_versions", []).append(folded)
+                visible["folded_count"] = len(visible.get("folded_versions") or [])
                 continue
-            seen_fingerprints.add(fingerprint)
-            versions.append(_public_pubmlst_version_payload(payload))
+            public_payload = _public_pubmlst_version_payload(payload)
+            public_payload["folded_versions"] = []
+            public_payload["folded_count"] = 0
+            version_by_fingerprint[fingerprint] = public_payload
+            versions.append(public_payload)
         except Exception:
             continue
         if len(versions) >= limit:
@@ -232,6 +240,48 @@ def restore_pubmlst_version(root: Path = DEFAULT_ROOT, *, version_id: str, opera
     }
 
 
+def delete_pubmlst_version(root: Path = DEFAULT_ROOT, *, version_id: str, operator: str = "") -> dict[str, Any]:
+    root = root.resolve()
+    safe_id = _safe_pubmlst_version_id(version_id)
+    version_root = root / VERSION_DIR_NAME
+    snapshot_dir = (version_root / safe_id).resolve()
+    if version_root.resolve() not in snapshot_dir.parents or not snapshot_dir.is_dir():
+        raise FileNotFoundError(f"PubMLST 版本不存在: {safe_id}")
+
+    metadata = _read_json(snapshot_dir / "version.json")
+    base_version_id = str(metadata.get("base_version_id") or "").strip()
+    base_metadata = _read_pubmlst_version_metadata(root, base_version_id) if base_version_id else None
+    base_manifest = _pubmlst_version_manifest(root, base_metadata) if base_metadata else {}
+    direct_dependents = _direct_pubmlst_dependents(root, safe_id)
+    rewrite_results: list[dict[str, Any]] = []
+
+    for dependent_id, _dependent_metadata in direct_dependents:
+        materialized_dir = version_root / f".{dependent_id}.rebase.tmp"
+        if materialized_dir.exists():
+            shutil.rmtree(materialized_dir)
+        materialized_dir.mkdir(parents=True)
+        try:
+            _materialize_pubmlst_version(root, dependent_id, materialized_dir)
+            rewrite_results.append(_rewrite_pubmlst_delta_version(root, dependent_id, base_version_id, base_manifest, materialized_dir))
+        finally:
+            shutil.rmtree(materialized_dir, ignore_errors=True)
+
+    shutil.rmtree(snapshot_dir)
+    return {
+        "status": "deleted",
+        "deleted_version_id": safe_id,
+        "operator": operator,
+        "rebased_dependents": rewrite_results,
+    }
+
+
+def _safe_pubmlst_version_id(version_id: str) -> str:
+    safe_id = str(version_id or "").strip()
+    if not safe_id or "/" in safe_id or "\\" in safe_id or safe_id.startswith("."):
+        raise ValueError("PubMLST 版本 ID 不合法")
+    return safe_id
+
+
 def _collect_pubmlst_manifest(source_root: Path) -> dict[str, dict[str, Any]]:
     manifest: dict[str, dict[str, Any]] = {}
     for name in SNAPSHOT_ITEMS:
@@ -273,6 +323,34 @@ def _pubmlst_version_manifest(root: Path, version: dict[str, Any] | None) -> dic
     if not version_dir.is_dir():
         return {}
     return _collect_pubmlst_manifest(version_dir)
+
+
+def _read_pubmlst_version_metadata(root: Path, version_id: str) -> dict[str, Any] | None:
+    safe_id = str(version_id or "").strip()
+    if not safe_id:
+        return None
+    version_root = root / VERSION_DIR_NAME
+    version_dir = (version_root / safe_id).resolve()
+    if version_root.resolve() not in version_dir.parents or not version_dir.is_dir():
+        return None
+    payload = _read_json(version_dir / "version.json")
+    return payload or None
+
+
+def _direct_pubmlst_dependents(root: Path, version_id: str) -> list[tuple[str, dict[str, Any]]]:
+    version_root = root / VERSION_DIR_NAME
+    if not version_root.is_dir():
+        return []
+    dependents: list[tuple[str, dict[str, Any]]] = []
+    for meta_path in version_root.glob("*/version.json"):
+        payload = _read_json(meta_path)
+        if not payload or str(payload.get("base_version_id") or "") != version_id:
+            continue
+        dependent_id = str(payload.get("version_id") or meta_path.parent.name).strip()
+        if dependent_id:
+            dependents.append((dependent_id, payload))
+    dependents.sort(key=lambda item: str(item[1].get("created_at") or ""))
+    return dependents
 
 
 def _latest_pubmlst_version_metadata(root: Path) -> dict[str, Any] | None:
@@ -317,6 +395,56 @@ def _pubmlst_version_fingerprint(payload: dict[str, Any]) -> str:
             str(payload.get("last_downloaded_at") or ""),
         ]
     )
+
+
+def _rewrite_pubmlst_delta_version(
+    root: Path,
+    version_id: str,
+    base_version_id: str,
+    base_manifest: dict[str, dict[str, Any]],
+    materialized_dir: Path,
+) -> dict[str, Any]:
+    version_root = root / VERSION_DIR_NAME
+    snapshot_dir = (version_root / version_id).resolve()
+    metadata = _read_json(snapshot_dir / "version.json")
+    current_manifest = _collect_pubmlst_manifest(materialized_dir)
+    changed_paths = sorted(
+        rel_path
+        for rel_path, current_meta in current_manifest.items()
+        if base_manifest.get(rel_path, {}).get("sha256") != current_meta.get("sha256")
+    )
+    deleted_paths = sorted(set(base_manifest) - set(current_manifest))
+    files_dir = snapshot_dir / VERSION_FILES_DIR_NAME
+    if files_dir.exists():
+        shutil.rmtree(files_dir)
+    copied_items: list[str] = []
+    for rel_path in changed_paths:
+        source = materialized_dir / rel_path
+        if not source.is_file():
+            continue
+        target = files_dir / rel_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+        copied_items.append(rel_path)
+    metadata.update(
+        {
+            "storage_mode": "delta",
+            "schema_version": 1,
+            "base_version_id": base_version_id,
+            "copied_items": copied_items,
+            "deleted_items": deleted_paths,
+            "manifest": current_manifest,
+            "changed_file_count": len(copied_items),
+            "deleted_file_count": len(deleted_paths),
+        }
+    )
+    (snapshot_dir / "version.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {
+        "version_id": version_id,
+        "base_version_id": base_version_id,
+        "changed_file_count": len(copied_items),
+        "deleted_file_count": len(deleted_paths),
+    }
 
 
 def _materialize_pubmlst_version(root: Path, version_id: str, target_dir: Path) -> None:

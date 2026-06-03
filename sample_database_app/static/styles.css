@@ -22002,6 +22002,13 @@ pre {
   font-weight: 760;
 }
 
+#knowledge-base-tab .pubmlst-version-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
 #knowledge-base-tab .pubmlst-version-empty {
   grid-template-columns: 1fr;
   line-height: 1.45;
@@ -22014,6 +22021,10 @@ pre {
   }
 
   #knowledge-base-tab .pubmlst-version-metrics {
+    justify-content: flex-start;
+  }
+
+  #knowledge-base-tab .pubmlst-version-actions {
     justify-content: flex-start;
   }
 }
