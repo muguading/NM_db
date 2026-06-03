@@ -2083,6 +2083,11 @@ class SampleLibraryManager:
         normalized = [str(item or "").strip() for item in mismatch_details if str(item or "").strip()]
         if not normalized:
             return []
+        script_changed = "FASTA 分析脚本 run_nm_fasta_pipeline.py 已变化" in normalized
+        if script_changed:
+            normalized = [item for item in normalized if item != "FASTA 分析脚本 run_nm_fasta_pipeline.py 已变化"]
+            if not normalized:
+                return ["pubmlst_only"]
         supported = {
             "PubMLST BLAST 索引变化": "pubmlst_only",
             "耐药位点判读表变化": "amr_site_only",
