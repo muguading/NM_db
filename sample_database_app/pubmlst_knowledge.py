@@ -76,11 +76,17 @@ def list_pubmlst_versions(root: Path = DEFAULT_ROOT, *, limit: int = 20) -> list
     if not version_root.is_dir():
         return []
     versions: list[dict[str, Any]] = []
+    seen_fingerprints: set[str] = set()
     for meta_path in sorted(version_root.glob("*/version.json"), key=lambda item: item.stat().st_mtime, reverse=True):
         try:
             payload = _read_json(meta_path)
-            if payload:
-                versions.append(_public_pubmlst_version_payload(payload))
+            if not payload:
+                continue
+            fingerprint = _pubmlst_version_fingerprint(payload)
+            if fingerprint in seen_fingerprints:
+                continue
+            seen_fingerprints.add(fingerprint)
+            versions.append(_public_pubmlst_version_payload(payload))
         except Exception:
             continue
         if len(versions) >= limit:
@@ -116,6 +122,19 @@ def snapshot_pubmlst_version(
         if previous_manifest.get(rel_path, {}).get("sha256") != current_meta.get("sha256")
     )
     deleted_paths = sorted(set(previous_manifest) - set(current_manifest))
+    if previous_version and not changed_paths and not deleted_paths:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        previous_public = _public_pubmlst_version_payload(previous_version)
+        previous_public.update(
+            {
+                "status": "unchanged",
+                "skipped": True,
+                "requested_reason": reason,
+                "requested_at": created_at,
+                "message": "PubMLST 当前状态与最近版本完全一致，未创建重复快照。",
+            }
+        )
+        return previous_public
     copied_items: list[str] = []
     for rel_path in changed_paths:
         source = root / rel_path
@@ -278,6 +297,26 @@ def _public_pubmlst_version_payload(payload: dict[str, Any]) -> dict[str, Any]:
     public_payload.setdefault("changed_file_count", len(payload.get("copied_items") if isinstance(payload.get("copied_items"), list) else []))
     public_payload.setdefault("deleted_file_count", len(payload.get("deleted_items") if isinstance(payload.get("deleted_items"), list) else []))
     return public_payload
+
+
+def _pubmlst_version_fingerprint(payload: dict[str, Any]) -> str:
+    manifest = payload.get("manifest") if isinstance(payload.get("manifest"), dict) else {}
+    if manifest:
+        items = [
+            [str(rel_path), str((meta if isinstance(meta, dict) else {}).get("sha256") or ""), int((meta if isinstance(meta, dict) else {}).get("size") or 0)]
+            for rel_path, meta in sorted(manifest.items())
+        ]
+        digest = hashlib.sha256(json.dumps(items, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
+        return f"manifest:{digest}"
+    return "summary:" + "|".join(
+        [
+            str(payload.get("source_database") or ""),
+            str(payload.get("locus_count") or 0),
+            str(payload.get("total_alleles") or 0),
+            str(payload.get("fasta_file_count") or 0),
+            str(payload.get("last_downloaded_at") or ""),
+        ]
+    )
 
 
 def _materialize_pubmlst_version(root: Path, version_id: str, target_dir: Path) -> None:
