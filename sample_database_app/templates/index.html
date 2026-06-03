@@ -191,7 +191,6 @@
                         <h3>样本分析结果</h3>
                         <p class="field-note">读取该样本最新 fasta-only 目录，汇总分型、耐药毒力、MGE 风险与组装质量。</p>
                       </div>
-                      <button id="back-to-database-list" class="ghost-button" type="button">返回样本列表</button>
                     </div>
                     <div id="database-analysis-detail-content" class="database-analysis-result-content">
                       <div class="database-empty-state compact">选择样本后显示分析结果。</div>
@@ -285,8 +284,24 @@
                   <button id="refresh-tree-runs" class="ghost-button" type="button">刷新结果</button>
                 </div>
                 <div id="database-tree-job-list" class="database-tree-job-list hidden" aria-live="polite"></div>
+                <div class="database-history-toolbar" aria-label="进化树结果筛选">
+                  <label>
+                    <span>搜索</span>
+                    <input id="tree-run-search" type="search" placeholder="树名称、locus、方法">
+                  </label>
+                  <label>
+                    <span>类型</span>
+                    <select id="tree-run-filter">
+                      <option value="all">全部结果</option>
+                      <option value="ml">最大似然树</option>
+                      <option value="mst">最小生成树</option>
+                      <option value="locus">Locus 模式</option>
+                      <option value="whole_genome">全基因组模式</option>
+                    </select>
+                  </label>
+                </div>
                 <div id="database-tree-history-list" class="database-tree-history-list database-tree-history-page">
-                  <div class="database-tree-history-empty">正在加载历史结果...</div>
+                  <div class="database-tree-history-empty">历史结果将在打开本页后自动显示。</div>
                 </div>
               </section>
             </section>
@@ -307,6 +322,21 @@
                 </div>
                 <div id="database-gene-neighborhood-result" class="gene-neighborhood-result">
                   <div class="database-empty-state compact">从样本列表勾选样本并点击“基因邻域”创建分析；完成后结果会显示在这里。</div>
+                </div>
+                <div class="database-history-toolbar" aria-label="基因邻域结果筛选">
+                  <label>
+                    <span>搜索</span>
+                    <input id="gene-run-search" type="search" placeholder="图标题、中心基因、样本">
+                  </label>
+                  <label>
+                    <span>状态</span>
+                    <select id="gene-run-status-filter">
+                      <option value="all">全部状态</option>
+                      <option value="completed">完成</option>
+                      <option value="running">运行中</option>
+                      <option value="failed">失败</option>
+                    </select>
+                  </label>
                 </div>
                 <div id="database-gene-neighborhood-history-list" class="database-tree-history-list database-tree-history-page">
                   <div class="database-tree-history-empty">还没有基因邻域结果。</div>
@@ -951,11 +981,11 @@
             <div class="form-row">
               <label>
                 <span>图标题</span>
-                <input id="database_gene_neighborhood_title" placeholder="例如 aroC cluster、orfX Cluster">
+                <input id="database_gene_neighborhood_title" placeholder="例如 accD cluster、aroC cluster">
               </label>
               <label>
                 <span>中心基因</span>
-                <input id="database_gene_neighborhood_center" value="orfX" list="database-gene-neighborhood-options" placeholder="例如 orfX、penA、porA">
+                <input id="database_gene_neighborhood_center" list="database-gene-neighborhood-options" placeholder="例如 accD、aroC、abcZ">
                 <datalist id="database-gene-neighborhood-options"></datalist>
                 <div id="database-gene-neighborhood-suggestions" class="database-tree-locus-suggestions"></div>
               </label>
@@ -976,6 +1006,10 @@
                   <option value="center">按中心基因坐标</option>
                   <option value="sample">按样本名称</option>
                 </select>
+              </label>
+              <label>
+                <span>BLAST identity 阈值</span>
+                <input id="database_gene_neighborhood_identity" type="number" min="50" max="100" step="1" value="80">
               </label>
             </div>
             <div id="database-gene-neighborhood-modal-status" class="database-empty-state compact">确认参数后提交，结果会进入左侧“基因邻域”结果页。</div>

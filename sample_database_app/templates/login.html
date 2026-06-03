@@ -62,18 +62,10 @@
               </div>
             </label>
 
-            <div class="login-form-split">
-              <label>
-                <span>角色</span>
-                <select id="login-role" name="role">
-                  <option value="admin">管理员</option>
-                  <option value="user">普通用户</option>
-                </select>
-              </label>
-              <label>
-                <span>机构 / 组</span>
-                <input id="login-group" name="group_name" value="闵中心医院" autocomplete="organization">
-              </label>
+            <div id="login-identity-preview" class="login-identity-preview is-empty" aria-live="polite">
+              <span>账号身份</span>
+              <strong id="login-identity-name">输入账号后自动识别</strong>
+              <p id="login-identity-meta">角色和机构由授权账号绑定，登录时不可手动选择。</p>
             </div>
 
             <p id="login-error" class="login-error hidden" role="alert"></p>

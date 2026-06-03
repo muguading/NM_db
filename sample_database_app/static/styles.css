@@ -2125,7 +2125,7 @@ body {
 .app-sidebar {
   display: grid;
   grid-template-rows: auto auto auto 1fr;
-  gap: 14px;
+  gap: 10px;
   padding: 18px 14px 18px 18px;
   border-right: 1px solid rgba(35, 54, 88, 0.08);
   background: linear-gradient(180deg, rgba(243, 247, 252, 0.9), rgba(239, 243, 249, 0.72));
@@ -2189,9 +2189,10 @@ body {
 }
 
 .app-nav {
-  display: flex;
-  flex-direction: column;
+  display: grid;
   gap: 6px;
+  align-content: start;
+  justify-items: stretch;
   min-height: 0;
   padding: 0;
   border: none;
@@ -2200,21 +2201,21 @@ body {
 }
 
 .app-nav-admin-button {
-  margin-top: auto;
+  margin-top: 0;
 }
 
 .app-nav-button {
   display: grid;
-  grid-template-columns: 36px minmax(0, 1fr);
-  gap: 10px;
+  grid-template-columns: 32px minmax(0, 1fr);
+  gap: 9px;
   align-items: center;
   justify-items: start;
   width: 100%;
-  height: 62px;
-  min-height: 62px;
-  max-height: 62px;
-  padding: 10px 12px;
-  border-radius: 18px;
+  height: 48px;
+  min-height: 48px;
+  max-height: 48px;
+  padding: 8px 10px;
+  border-radius: 12px;
   background: transparent;
   border: 1px solid transparent;
   text-align: left;
@@ -2255,13 +2256,13 @@ body {
 .app-nav-icon {
   display: inline-grid;
   place-items: center;
-  width: 36px;
-  height: 36px;
-  border-radius: 12px;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
   border: 1px solid rgba(35, 54, 88, 0.1);
   background: rgba(255, 255, 255, 0.72);
   color: var(--accent-strong);
-  font-size: 0.95rem;
+  font-size: 0.9rem;
   font-weight: 700;
 }
 
@@ -14065,19 +14066,6 @@ button:active {
   background: #ffffff;
 }
 
-.database-analysis-detail-inline:not(.hidden) #back-to-database-list {
-  position: fixed;
-  top: 76px;
-  right: 34px;
-  z-index: 42;
-  min-height: 34px;
-  padding: 0 14px;
-  border-color: rgba(53, 92, 148, 0.24);
-  background: rgba(255, 255, 255, 0.97);
-  box-shadow: 0 12px 24px rgba(39, 57, 83, 0.14);
-  backdrop-filter: blur(10px);
-}
-
 .database-analysis-detail-head h3 {
   margin: 2px 0 4px;
   color: var(--ink);
@@ -14087,28 +14075,33 @@ button:active {
 
 .sample-result-shell {
   display: grid;
-  grid-template-columns: 132px minmax(0, 1fr);
-  gap: 16px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
   align-items: start;
 }
 
 .sample-result-nav {
   position: sticky;
-  top: 12px;
-  z-index: 8;
+  top: 8px;
+  z-index: 7;
   align-self: start;
-  display: grid;
+  display: flex;
+  flex-wrap: wrap;
   gap: 6px;
-  padding: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 6px;
   border: 1px solid rgba(179, 194, 215, 0.5);
   border-radius: 8px;
   background: rgba(247, 250, 254, 0.98);
-  box-shadow: 0 10px 24px rgba(39, 57, 83, 0.08);
+  box-shadow: 0 10px 22px rgba(39, 57, 83, 0.08);
+  backdrop-filter: blur(10px);
 }
 
 .sample-result-nav button {
+  flex: 0 0 auto;
   min-height: 34px;
-  padding: 0 10px;
+  padding: 0 14px;
   border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
@@ -14116,7 +14109,8 @@ button:active {
   font: inherit;
   font-size: 0.78rem;
   font-weight: 900;
-  text-align: left;
+  text-align: center;
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -14127,6 +14121,18 @@ button:active {
   color: var(--ink);
 }
 
+.sample-result-back-button {
+  margin-left: auto;
+  border-color: rgba(53, 92, 148, 0.2) !important;
+  background: #ffffff !important;
+  color: var(--ink) !important;
+}
+
+.sample-result-back-button:hover {
+  border-color: rgba(53, 92, 148, 0.32) !important;
+  background: #f8fbff !important;
+}
+
 .sample-result-main {
   display: grid;
   gap: 14px;
@@ -14134,7 +14140,7 @@ button:active {
 }
 
 .sample-result-section {
-  scroll-margin-top: 12px;
+  scroll-margin-top: 68px;
   display: grid;
   gap: 12px;
   min-width: 0;
@@ -14721,17 +14727,21 @@ button:active {
 }
 
 @media (max-width: 980px) {
-  .sample-result-shell {
-    grid-template-columns: 1fr;
-  }
-
   .sample-result-nav {
     z-index: 3;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    top: 8px;
+    overflow-x: auto;
+    flex-wrap: nowrap;
+    scrollbar-width: thin;
   }
 
   .sample-result-nav button {
+    flex: 0 0 auto;
     text-align: center;
+  }
+
+  .sample-result-back-button {
+    margin-left: 0;
   }
 
   .sample-result-metrics,
@@ -14743,11 +14753,6 @@ button:active {
 @media (max-width: 720px) {
   .database-analysis-detail-head {
     grid-template-columns: 1fr;
-  }
-
-  .database-analysis-detail-inline:not(.hidden) #back-to-database-list {
-    top: 12px;
-    right: 12px;
   }
 
   .sample-result-hero,
@@ -15185,6 +15190,47 @@ button:active {
   overflow: auto;
 }
 
+.database-history-toolbar {
+  display: grid;
+  grid-template-columns: minmax(260px, 1fr) minmax(180px, 220px);
+  gap: 10px;
+  align-items: end;
+  margin: 12px 0 10px;
+  padding: 10px;
+  border: 1px solid rgba(179, 194, 215, 0.42);
+  border-radius: 8px;
+  background: rgba(248, 251, 255, 0.82);
+}
+
+.database-history-toolbar label {
+  display: grid;
+  gap: 5px;
+  color: var(--ink-soft);
+  font-size: 0.76rem;
+  font-weight: 800;
+}
+
+.database-history-toolbar input,
+.database-history-toolbar select {
+  width: 100%;
+  min-height: 34px;
+  border: 1px solid rgba(179, 194, 215, 0.72);
+  border-radius: 7px;
+  background: #ffffff;
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.84rem;
+  font-weight: 700;
+}
+
+.database-history-toolbar input {
+  padding: 0 10px;
+}
+
+.database-history-toolbar select {
+  padding: 0 8px;
+}
+
 .database-tree-history-page {
   max-height: min(70vh, 760px);
 }
@@ -15250,6 +15296,12 @@ button:active {
   color: #ffffff;
   background: #17233a;
   border-color: #17233a;
+}
+
+.database-tree-history-actions button.danger {
+  color: #a43a3a;
+  border-color: rgba(209, 112, 112, 0.44);
+  background: #fff7f7;
 }
 
 .database-tree-history-empty {
@@ -15319,6 +15371,94 @@ button:active {
   font-weight: 800;
 }
 
+.gene-neighborhood-row-hint,
+.gene-neighborhood-row-actionbar {
+  display: grid;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid rgba(179, 194, 215, 0.42);
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.gene-neighborhood-row-hint {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+}
+
+.gene-neighborhood-row-actionbar {
+  grid-template-columns: minmax(180px, 0.28fr) minmax(220px, 0.34fr) minmax(0, 1fr);
+  align-items: end;
+  border-color: rgba(28, 63, 95, 0.18);
+  background: #f8fbff;
+}
+
+.gene-neighborhood-row-actionbar > div:first-child {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.gene-neighborhood-row-hint strong,
+.gene-neighborhood-row-actionbar strong {
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 0.84rem;
+  font-weight: 850;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gene-neighborhood-row-hint span,
+.gene-neighborhood-row-actionbar span {
+  color: var(--muted);
+  font-size: 0.74rem;
+  line-height: 1.35;
+}
+
+.gene-neighborhood-row-actionbar label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.gene-neighborhood-row-actionbar input {
+  width: 100%;
+  min-height: 32px;
+  padding: 5px 9px;
+  border: 1px solid rgba(179, 194, 215, 0.72);
+  border-radius: 8px;
+  background: #ffffff;
+  color: var(--ink);
+  font-size: 0.8rem;
+  font-weight: 800;
+}
+
+.gene-neighborhood-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+.gene-neighborhood-row-actions button {
+  min-height: 30px;
+  padding: 4px 8px;
+  border: 1px solid rgba(179, 194, 215, 0.72);
+  border-radius: 8px;
+  background: #ffffff;
+  color: var(--ink-soft);
+  font-size: 0.74rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.gene-neighborhood-row-actions button.is-flipped {
+  border-color: rgba(28, 63, 95, 0.42);
+  background: #eaf2ff;
+  color: var(--accent-strong);
+}
+
 .gene-neighborhood-canvas {
   max-height: min(52vh, 560px);
   overflow: auto;
@@ -15380,6 +15520,24 @@ button:active {
 .gene-cluster-sample {
   fill: #17233a;
   font-size: 12px;
+  font-weight: 850;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: rgba(53, 92, 148, 0.28);
+  text-underline-offset: 3px;
+}
+
+.gene-cluster-sample:hover,
+.gene-cluster-sample:focus,
+.gene-cluster-sample.is-active {
+  fill: #355c94;
+  outline: none;
+  text-decoration-color: #355c94;
+}
+
+.gene-cluster-flip-label {
+  fill: #355c94;
+  font-size: 10px;
   font-weight: 850;
 }
 
@@ -21754,6 +21912,112 @@ pre {
   white-space: nowrap;
 }
 
+#knowledge-base-tab .pubmlst-version-panel {
+  display: grid;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(62, 84, 111, 0.1);
+}
+
+#knowledge-base-tab .pubmlst-version-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+#knowledge-base-tab .pubmlst-version-head > div {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+#knowledge-base-tab .pubmlst-version-head strong {
+  color: var(--ink);
+  font-size: 0.86rem;
+}
+
+#knowledge-base-tab .pubmlst-version-head span {
+  color: var(--muted);
+  font-size: 0.72rem;
+}
+
+#knowledge-base-tab .pubmlst-version-list {
+  display: grid;
+  gap: 6px;
+}
+
+#knowledge-base-tab .pubmlst-version-card,
+#knowledge-base-tab .pubmlst-version-empty {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) minmax(260px, auto) auto;
+  gap: 10px;
+  align-items: center;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid rgba(62, 84, 111, 0.12);
+  border-radius: 6px;
+  background: #f8fafc;
+}
+
+#knowledge-base-tab .pubmlst-version-card.is-latest {
+  background: #ffffff;
+}
+
+#knowledge-base-tab .pubmlst-version-card > div:first-child {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+#knowledge-base-tab .pubmlst-version-card strong {
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 0.8rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#knowledge-base-tab .pubmlst-version-card span,
+#knowledge-base-tab .pubmlst-version-empty {
+  color: var(--muted);
+  font-size: 0.72rem;
+}
+
+#knowledge-base-tab .pubmlst-version-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+#knowledge-base-tab .pubmlst-version-metrics span {
+  min-height: 24px;
+  padding: 3px 8px;
+  border: 1px solid rgba(62, 84, 111, 0.12);
+  border-radius: 999px;
+  background: #ffffff;
+  color: var(--ink-soft);
+  font-size: 0.7rem;
+  font-weight: 760;
+}
+
+#knowledge-base-tab .pubmlst-version-empty {
+  grid-template-columns: 1fr;
+  line-height: 1.45;
+}
+
+@media (max-width: 1100px) {
+  #knowledge-base-tab .pubmlst-version-card {
+    grid-template-columns: 1fr;
+    justify-items: start;
+  }
+
+  #knowledge-base-tab .pubmlst-version-metrics {
+    justify-content: flex-start;
+  }
+}
+
 #knowledge-base-tab .knowledge-table-shell,
 #knowledge-base-tab .knowledge-table-shell .database-table-frame {
   width: 100%;
@@ -22105,6 +22369,7 @@ pre {
   align-items: center;
   gap: 5px;
   max-width: 100%;
+  margin-right: 6px;
   color: #1e3a5f;
   text-decoration: none;
   font-weight: 720;
@@ -23275,9 +23540,9 @@ pre {
 }
 
 .app-nav-button {
-  height: 54px;
-  min-height: 54px;
-  max-height: 54px;
+  height: 48px;
+  min-height: 48px;
+  max-height: 48px;
   border-radius: 8px;
 }
 
@@ -23479,20 +23744,29 @@ pre {
 }
 
 .database-table thead tr:first-child th {
-  padding-bottom: 5px;
+  padding-top: 10px;
+  padding-bottom: 10px;
 }
 
 .database-table thead tr:first-child th:first-child,
 .database-table thead tr:first-child th:last-child {
-  padding-top: 10px;
   border-bottom: 1px solid rgba(15, 23, 42, 0.08);
 }
 
-.database-table thead tr.database-filter-row th {
-  top: 43px;
-  padding-top: 5px;
-  padding-bottom: 10px;
-  border-bottom: 2px solid #d5deea;
+.database-filterable-header {
+  position: relative;
+  z-index: 12;
+}
+
+.database-filterable-header.is-open {
+  z-index: 30;
+}
+
+.database-header-control {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 28px;
+  align-items: center;
+  gap: 4px;
 }
 
 .database-sort-header {
@@ -23535,12 +23809,114 @@ pre {
   transform: none;
 }
 
+.database-header-filter-button {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: #496581;
+  cursor: pointer;
+}
+
+.database-header-filter-button span {
+  display: block;
+  font-size: 0.88rem;
+  line-height: 1;
+  transform: translateY(-1px);
+}
+
+.database-header-filter-button:hover,
+.database-filterable-header.is-open .database-header-filter-button,
+.database-header-filter-button.active {
+  border-color: #cbd8e8;
+  background: #ffffff;
+  color: #17233a;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+.database-header-filter-button.active {
+  border-color: rgba(31, 66, 103, 0.24);
+  background: #eaf2ff;
+  color: #1f4267;
+}
+
+.database-column-filter-popover {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 10px;
+  display: grid;
+  gap: 9px;
+  width: min(260px, calc(100vw - 56px));
+  padding: 12px;
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  border-radius: 10px;
+  background: #ffffff;
+  box-shadow: 0 14px 34px rgba(15, 23, 42, 0.16);
+}
+
+.database-filterable-header:nth-child(5) .database-column-filter-popover,
+.database-filterable-header:nth-child(6) .database-column-filter-popover {
+  right: 10px;
+  left: auto;
+}
+
+.database-column-filter-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 24px;
+}
+
+.database-column-filter-popover-head strong {
+  overflow: hidden;
+  color: #17233a;
+  font-size: 0.82rem;
+  font-weight: 900;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.database-column-filter-popover-head button {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 22px;
+  min-width: 22px;
+  height: 22px;
+  min-height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #64748b;
+  font-size: 1rem;
+  font-weight: 900;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: none;
+}
+
+.database-column-filter-popover-head button:hover {
+  background: #eef3f8;
+  color: #17233a;
+  transform: none;
+}
+
+.database-column-filter-popover-head button:focus-visible {
+  outline: 2px solid rgba(31, 66, 103, 0.32);
+  outline-offset: 2px;
+}
+
 .database-column-filter {
   width: 100%;
-  min-height: 38px;
+  min-height: 34px;
   padding: 0 12px;
   border: 1px solid #cfd9e7;
-  border-radius: 10px;
+  border-radius: 8px;
   background: #ffffff;
   color: #17233a;
   font: inherit;
@@ -23558,6 +23934,30 @@ pre {
 .database-column-filter:focus {
   border-color: #6f8cae;
   box-shadow: 0 0 0 3px rgba(53, 92, 148, 0.12);
+}
+
+.database-column-filter-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.database-column-filter-actions button {
+  min-height: 30px;
+  padding: 0 10px;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  border-radius: 8px;
+  background: #ffffff;
+  color: #24344d;
+  font-size: 0.76rem;
+  font-weight: 850;
+  cursor: pointer;
+}
+
+.database-column-filter-actions button:last-child {
+  border-color: #1f4267;
+  background: #1f4267;
+  color: #ffffff;
 }
 
 .database-active-filter-strip {
@@ -24012,9 +24412,8 @@ pre {
 }
 
 .database-toolbar {
-  position: sticky;
-  top: -16px;
-  z-index: 6;
+  position: static;
+  z-index: auto;
   margin-inline: -2px;
   background: rgba(248, 250, 252, 0.96);
   backdrop-filter: blur(10px);
@@ -24177,11 +24576,538 @@ textarea:focus-visible {
   gap: 0;
 }
 
+.account-session-panel .account-access-strip {
+  display: none;
+}
+
 .account-session-panel .account-logout-button {
-  min-height: 48px;
+  min-height: 42px;
   border-radius: 10px;
 }
 
 .account-session-panel .account-logout-button {
   font-size: 0.92rem;
+}
+
+@media (min-width: 981px) {
+  .app-sidebar {
+    display: grid;
+    grid-template-rows: auto auto auto auto auto;
+    gap: 8px;
+    height: 100%;
+    min-height: 0;
+    overflow-y: auto;
+    align-content: start;
+  }
+
+  .app-user-chip-wrap,
+  .sidebar-toggle-button,
+  .app-nav,
+  .account-session-panel {
+    min-width: 0;
+  }
+
+  .app-nav {
+    display: grid;
+    align-content: start;
+    gap: 6px;
+    min-height: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    padding: 6px;
+    border: 1px solid rgba(15, 23, 42, 0.08);
+    border-radius: 14px;
+    background: rgba(255, 255, 255, 0.5);
+  }
+
+  .app-nav-button {
+    grid-template-columns: 32px minmax(0, 1fr);
+    gap: 8px;
+    height: 46px;
+    min-height: 46px;
+    max-height: 46px;
+    padding: 7px 9px;
+    border-radius: 10px;
+  }
+
+  .app-nav-icon {
+    width: 32px;
+    height: 32px;
+  }
+
+  .app-nav-button strong {
+    font-size: 0.86rem;
+    line-height: 1.12;
+  }
+
+  .app-nav-button small {
+    font-size: 0.7rem;
+    line-height: 1.12;
+  }
+
+  .account-session-panel {
+    align-self: end;
+    gap: 0;
+    padding: 8px;
+  }
+
+  .account-session-panel .account-card-head {
+    display: none;
+  }
+
+  .account-session-panel .account-logout-button {
+    min-height: 38px;
+  }
+}
+
+.app-nav-button[data-tab-target="database-settings-tab"] {
+  display: none !important;
+}
+
+.app-window.sidebar-collapsed #current-user-chip {
+  display: grid !important;
+  place-items: center;
+  width: 56px;
+  min-height: 56px;
+  max-height: 56px;
+  margin-inline: auto;
+  padding: 0;
+  border-radius: 12px;
+  color: transparent;
+  overflow: hidden;
+}
+
+.app-window.sidebar-collapsed .app-sidebar {
+  grid-template-rows: auto auto auto auto auto;
+  align-content: start;
+}
+
+.app-window.sidebar-collapsed #current-user-chip strong,
+.app-window.sidebar-collapsed #current-user-chip small {
+  display: none !important;
+}
+
+.app-window.sidebar-collapsed #current-user-chip::after {
+  content: attr(data-short-label);
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: #ffffff;
+  color: var(--clinical-accent);
+  font-size: 0.78rem;
+  font-weight: 900;
+  line-height: 1;
+  box-shadow: inset 0 0 0 1px rgba(18, 26, 42, 0.1);
+}
+
+#database-tab .panel-head {
+  align-items: start;
+}
+
+#database-tab .database-panel-head-side {
+  display: grid;
+  justify-items: end;
+  gap: 10px;
+}
+
+#database-tab .database-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+#database-tab .database-head-actions .primary-button,
+#database-tab .database-head-actions .ghost-button {
+  display: inline-grid;
+  place-items: center;
+  min-width: 104px;
+  min-height: 36px;
+  padding: 0 16px;
+  border-radius: 8px;
+  font-size: 0.88rem;
+  font-weight: 850;
+  line-height: 1;
+}
+
+#database-tab .database-head-actions .primary-button {
+  background: #1f4267;
+  border-color: #1f4267;
+}
+
+#database-tab .database-head-actions .ghost-button {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.14);
+  color: #24344d;
+}
+
+#database-tab .database-panel-section-tabs {
+  justify-content: flex-end;
+}
+
+#database-tab .database-section-primary-tabs {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  border-radius: 9px;
+  background: #eef3f8;
+  box-shadow: none;
+}
+
+#database-tab .database-section-tab {
+  min-height: 30px;
+  padding: 0 14px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: #456078;
+  font-size: 0.8rem;
+  font-weight: 850;
+  box-shadow: none;
+}
+
+#database-tab .database-section-tab.active {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.12);
+  color: #17233a;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+#database-governance-tab .panel-head {
+  align-items: start;
+}
+
+#database-governance-tab .database-head-actions .primary-button {
+  min-height: 36px;
+  padding: 0 16px;
+  border-radius: 8px;
+  background: #1f4267;
+  border-color: #1f4267;
+  font-size: 0.86rem;
+  font-weight: 850;
+}
+
+.database-governance-summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+/* Shell layout contract: the titlebar owns row 1; nav and results share one scroll plane. */
+@media (min-width: 981px) {
+  .app-window {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    height: calc(100dvh - 20px);
+    overflow: hidden;
+  }
+
+  .app-titlebar {
+    position: relative;
+    z-index: 30;
+    min-height: 58px;
+  }
+
+  .app-body,
+  .app-window.sidebar-collapsed .app-body {
+    height: auto;
+    min-height: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    scrollbar-gutter: stable;
+  }
+
+  .app-sidebar {
+    position: relative;
+    z-index: 10;
+    align-self: start;
+    height: auto;
+    max-height: none;
+    min-height: 0;
+    overflow: visible;
+  }
+
+  .app-content {
+    align-self: start;
+    height: auto;
+    max-height: none;
+    min-height: 0;
+    overflow: visible;
+  }
+}
+
+.database-governance-summary article {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  border-radius: 10px;
+  background: #f8fbff;
+}
+
+.database-governance-summary article.is-warning {
+  border-color: rgba(167, 126, 57, 0.24);
+  background: #fffaf1;
+}
+
+.database-governance-summary span,
+.database-board-kicker {
+  color: #65758a;
+  font-size: 0.72rem;
+  font-weight: 850;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.database-governance-summary strong {
+  color: #17233a;
+  font-size: 1.32rem;
+  font-weight: 900;
+  line-height: 1;
+}
+
+.database-governance-summary small {
+  overflow: hidden;
+  color: #5c6f87;
+  font-size: 0.76rem;
+  font-weight: 760;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.database-governance-brief {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 16px;
+  align-items: center;
+  margin-bottom: 14px;
+  padding: 14px 16px;
+  border: 1px solid rgba(31, 66, 103, 0.16);
+  border-left: 4px solid #1f4267;
+  border-radius: 12px;
+  background: #f7fbff;
+}
+
+.database-governance-brief.needs-review {
+  border-color: rgba(167, 126, 57, 0.26);
+  border-left-color: #a77e39;
+  background: #fffaf1;
+}
+
+.database-governance-brief span {
+  display: block;
+  margin-bottom: 4px;
+  color: #65758a;
+  font-size: 0.72rem;
+  font-weight: 850;
+}
+
+.database-governance-brief strong {
+  display: block;
+  color: #17233a;
+  font-size: 1rem;
+  font-weight: 900;
+}
+
+.database-governance-brief p {
+  margin: 5px 0 0;
+  color: #4f647c;
+  font-size: 0.83rem;
+  line-height: 1.55;
+}
+
+.database-governance-flow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px;
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.72);
+}
+
+.database-governance-flow span {
+  margin: 0;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #24405f;
+  font-size: 0.76rem;
+  font-weight: 850;
+  white-space: nowrap;
+  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.08);
+}
+
+.database-governance-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(320px, 0.9fr);
+  gap: 12px;
+  align-items: start;
+}
+
+#database-governance-tab .database-review-board {
+  gap: 12px;
+  padding: 14px;
+  border-radius: 12px;
+  border-color: rgba(15, 23, 42, 0.1);
+  background: #ffffff;
+  box-shadow: none;
+}
+
+#database-governance-tab .database-review-board-primary {
+  border-color: rgba(31, 66, 103, 0.2);
+  background: #fbfdff;
+}
+
+#database-governance-tab .database-review-board-head {
+  align-items: flex-start;
+}
+
+#database-governance-tab .database-review-board-head h3 {
+  margin: 2px 0 4px;
+  font-size: 1rem;
+}
+
+#database-governance-tab .database-review-board-head p {
+  margin: 0;
+  color: #5c6f87;
+  font-size: 0.82rem;
+}
+
+.database-board-count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 34px;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: #eef4fb;
+  color: #1f4267;
+  font-size: 0.92rem;
+  font-weight: 900;
+}
+
+#database-governance-tab .database-review-list {
+  gap: 8px;
+}
+
+#database-governance-tab .database-review-card {
+  min-height: 48px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border-color: rgba(15, 23, 42, 0.1);
+  background: #ffffff;
+}
+
+#database-governance-tab .database-empty-card {
+  justify-content: flex-start;
+  background: #f8fafc;
+}
+
+#database-governance-tab .database-version-card {
+  display: grid;
+  grid-template-columns: minmax(118px, 0.42fr) minmax(0, 1fr) minmax(150px, 0.56fr) auto;
+  gap: 10px;
+  align-items: center;
+}
+
+.database-version-title {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+}
+
+.database-version-title strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.database-version-latest {
+  display: inline-grid;
+  place-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: #eaf4ef;
+  color: #176247;
+  font-size: 0.72rem;
+  font-weight: 900;
+  white-space: nowrap;
+}
+
+#database-governance-tab .database-version-card.is-latest {
+  border-color: rgba(31, 66, 103, 0.2);
+  background: #fbfdff;
+}
+
+#database-governance-tab .database-version-card p,
+#database-governance-tab .database-version-meta {
+  margin: 0;
+  min-width: 0;
+  justify-items: start;
+  color: #5c6f87;
+  font-size: 0.78rem;
+  line-height: 1.42;
+}
+
+#database-governance-tab .database-version-card p,
+#database-governance-tab .database-version-meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#database-governance-tab .database-version-card .database-review-actions {
+  justify-content: end;
+}
+
+#database-governance-tab .database-timeline-board {
+  margin-top: 12px;
+  background: #f8fafc;
+}
+
+#database-governance-tab .database-log-metrics article {
+  border-radius: 9px;
+  background: #ffffff;
+}
+
+#database-governance-tab .database-log-toolbar {
+  grid-template-columns: minmax(120px, 0.6fr) minmax(120px, 0.6fr) minmax(240px, 1.4fr);
+}
+
+#database-governance-tab .database-log-toolbar input,
+#database-governance-tab .database-log-toolbar select {
+  min-height: 34px;
+  border-radius: 8px;
+}
+
+#database-governance-tab .database-version-log-card {
+  background: #ffffff;
+}
+
+@media (max-width: 1100px) {
+  .database-governance-summary,
+  .database-governance-grid,
+  .database-governance-brief {
+    grid-template-columns: 1fr;
+  }
+
+  .database-governance-flow {
+    justify-self: start;
+  }
+
+  #database-governance-tab .database-version-card {
+    grid-template-columns: 1fr;
+  }
+
+  #database-governance-tab .database-version-card .database-review-actions {
+    justify-content: start;
+  }
 }

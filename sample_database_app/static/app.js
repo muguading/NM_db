@@ -17,6 +17,7 @@ const state = {
   sortKey: "updated_at",
   sortDirection: "desc",
   columnFilters: {},
+  activeColumnFilter: "",
   logActionFilter: "",
   logTimeFilter: "",
   logSearch: "",
@@ -49,9 +50,20 @@ const state = {
   dismissedTaskCenterKey: "",
   treeJob: null,
   treeJobPoller: null,
+  treeRuns: [],
+  treeRunsLoaded: false,
+  treeRunsLoading: false,
+  treeRunSearch: "",
+  treeRunFilter: "all",
   geneNeighborhood: null,
+  geneNeighborhoodFlipKey: "",
+  geneNeighborhoodFlippedRows: new Set(),
+  geneNeighborhoodRowAliases: {},
+  geneNeighborhoodActiveRowKey: "",
   geneNeighborhoodGenes: [],
   geneNeighborhoodRuns: [],
+  geneRunSearch: "",
+  geneRunStatusFilter: "all",
   geneNeighborhoodSelectedRecords: [],
   sampleAnalysisResult: null,
   sampleAnalysisDetailKey: "",
@@ -160,7 +172,7 @@ function activateMainTab(tabTarget, options = {}) {
   });
   if (tabTarget === "phylogeny-tab" && !options.skipLoad) {
     renderTreeJobProgress(state.treeJob);
-    loadTreeRuns();
+    loadTreeRuns({ showLoading: !state.treeRunsLoaded });
   }
   if (tabTarget === "gene-neighborhood-tab") {
     renderGeneNeighborhoodRuns();
@@ -332,6 +344,16 @@ function bindDatabasePanel() {
     const refreshPubmlstButton = event.target.closest("[data-pubmlst-refresh]");
     if (refreshPubmlstButton) {
       loadKnowledge();
+      return;
+    }
+    const snapshotPubmlstButton = event.target.closest("[data-pubmlst-snapshot]");
+    if (snapshotPubmlstButton) {
+      createPubmlstSnapshot();
+      return;
+    }
+    const restorePubmlstButton = event.target.closest("[data-pubmlst-restore]");
+    if (restorePubmlstButton) {
+      restorePubmlstSnapshot(restorePubmlstButton.dataset.pubmlstRestore || "");
       return;
     }
     const searchButton = event.target.closest("[data-amr-search-submit]");
@@ -559,8 +581,24 @@ function bindModals() {
 
   $("#download-batch-template-csv")?.addEventListener("click", () => window.open("/api/database/import-template?format=csv", "_blank", "noopener"));
   $("#download-batch-template-tsv")?.addEventListener("click", () => window.open("/api/database/import-template?format=tsv", "_blank", "noopener"));
-  $("#refresh-tree-runs")?.addEventListener("click", loadTreeRuns);
+  $("#refresh-tree-runs")?.addEventListener("click", () => loadTreeRuns({ force: true, showLoading: true }));
   $("#refresh-gene-neighborhood-runs")?.addEventListener("click", renderGeneNeighborhoodRuns);
+  bindComposedInput($("#tree-run-search"), (input) => {
+    state.treeRunSearch = input.value.trim();
+    renderTreeRuns();
+  });
+  $("#tree-run-filter")?.addEventListener("change", (event) => {
+    state.treeRunFilter = event.target.value || "all";
+    renderTreeRuns();
+  });
+  bindComposedInput($("#gene-run-search"), (input) => {
+    state.geneRunSearch = input.value.trim();
+    renderGeneNeighborhoodRuns();
+  });
+  $("#gene-run-status-filter")?.addEventListener("change", (event) => {
+    state.geneRunStatusFilter = event.target.value || "all";
+    renderGeneNeighborhoodRuns();
+  });
 
   document.querySelectorAll('input[name="database_tree_data_mode"], input[name="database_tree_method"]').forEach((input) => input.addEventListener("change", updateTreeModeUI));
   $("#reset-database-tree")?.addEventListener("click", resetTreeParameters);
@@ -589,7 +627,7 @@ function bindModals() {
     renderGeneNeighborhoodSuggestions();
   });
   $("#database_gene_neighborhood_sort")?.addEventListener("change", () => {
-    if (state.geneNeighborhood) renderGeneNeighborhood(state.geneNeighborhood);
+    if (state.geneNeighborhood) rerenderGeneNeighborhoodInPlace();
   });
   $("#database-gene-neighborhood-form")?.addEventListener("submit", submitGeneNeighborhoodForm);
   $("#export-gene-neighborhood-svg")?.addEventListener("click", () => exportGeneNeighborhood("svg"));
@@ -598,8 +636,12 @@ function bindModals() {
     $(selector)?.addEventListener("click", handleSampleResultAction);
     $(selector)?.addEventListener("input", handleSampleResultFilter);
   });
-  $("#back-to-database-list")?.addEventListener("click", closeSampleAnalysisDetail);
   $("#database-gene-neighborhood-history-list")?.addEventListener("click", (event) => {
+    const deleteButton = event.target.closest("[data-gene-run-delete]");
+    if (deleteButton) {
+      deleteGeneNeighborhoodRun(deleteButton.dataset.geneRunDelete || "");
+      return;
+    }
     const button = event.target.closest("[data-gene-run-open]");
     if (!button) return;
     const run = state.geneNeighborhoodRuns.find((item) => item.id === button.dataset.geneRunOpen);
@@ -610,8 +652,14 @@ function bindModals() {
     setValue("database_gene_neighborhood_center", run.centerGene || run.result.center_gene || "");
     setValue("database_gene_neighborhood_flank", String(run.flankBp || run.result.flank_bp || 10000));
     setValue("database_gene_neighborhood_sort", run.sortMode || "selection");
+    setValue("database_gene_neighborhood_identity", String(run.identityThreshold || run.result.blast_identity_threshold || 80));
     renderGeneNeighborhood(run.result);
     toggleGeneNeighborhoodExport(true);
+  });
+  $("#database-tree-history-list")?.addEventListener("click", (event) => {
+    const deleteButton = event.target.closest("[data-tree-run-delete]");
+    if (!deleteButton) return;
+    deleteTreeRun(deleteButton.dataset.treeRunDelete || "");
   });
 }
 
@@ -859,6 +907,51 @@ async function cancelPubmlstJob() {
       },
     );
     syncPubmlstButtonState(state.pubmlstJob);
+  }
+}
+
+async function createPubmlstSnapshot() {
+  if (isPubmlstJobActive(state.pubmlstJob)) {
+    showToast("PubMLST 更新中，暂不能保存版本");
+    return;
+  }
+  const button = $("[data-pubmlst-snapshot]");
+  if (button) button.disabled = true;
+  try {
+    const result = await requestJson("/api/knowledge/pubmlst/versions", {
+      method: "POST",
+      body: { note: "知识库页面手动保存 PubMLST 当前版本" },
+    });
+    state.knowledge = result.knowledge || state.knowledge;
+    renderKnowledge();
+    showToast(result.version?.skipped
+      ? "PubMLST 与最近版本一致，未创建重复快照"
+      : `PubMLST 版本已保存：${result.version?.version_label || "新版本"}`);
+  } catch (error) {
+    renderKnowledgeOperationResult("PubMLST 版本保存失败", error.message || "无法创建当前快照。", [], null);
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+async function restorePubmlstSnapshot(versionId) {
+  if (!versionId) return;
+  if (isPubmlstJobActive(state.pubmlstJob)) {
+    showToast("PubMLST 更新中，暂不能回退版本");
+    return;
+  }
+  if (!window.confirm(`确认回退 PubMLST 到版本 ${versionId}？当前状态会先自动保存为保护快照。`)) return;
+  const button = $(`[data-pubmlst-restore="${CSS.escape(versionId)}"]`);
+  if (button) button.disabled = true;
+  try {
+    const result = await requestJson(`/api/knowledge/pubmlst/versions/${encodeURIComponent(versionId)}/restore`, { method: "POST", body: {} });
+    state.knowledge = result.knowledge || state.knowledge;
+    renderKnowledge();
+    showToast(`PubMLST 已回退：${result.restore?.restored_version?.version_label || versionId}`);
+  } catch (error) {
+    renderKnowledgeOperationResult("PubMLST 回退失败", error.message || "无法恢复该版本。", [], null);
+  } finally {
+    if (button) button.disabled = false;
   }
 }
 
@@ -1116,7 +1209,7 @@ function openEditUserModal(username) {
   $("#managed_user_username").value = user.username;
   $("#managed_user_display_name").value = user.display_name || "";
   $("#managed_user_role").value = user.role || "user";
-  $("#managed_user_group_name").value = user.group_name || "";
+  $("#managed_user_group_name").value = user.group_name || state.currentUser?.group_name || "闵中心医院";
   $("#managed_user_password").value = "";
   $("#submit-user-management-form").textContent = "保存修改";
   openModal($("#user-management-modal"));
@@ -1333,15 +1426,6 @@ function renderRecords() {
               ${renderSortableHeader("status", "主档状态")}
               <th>操作</th>
             </tr>
-            <tr class="database-filter-row">
-              <th></th>
-              ${renderColumnFilter("sample", "筛选样本")}
-              ${renderColumnFilter("species", "筛选物种")}
-              ${renderColumnFilter("typing", "筛选 ST / 血清型")}
-              ${renderColumnFilter("source", "筛选来源")}
-              ${renderColumnFilter("status", "筛选状态")}
-              <th></th>
-            </tr>
           </thead>
           <tbody>
             ${records.length ? records.map(renderRecordRow).join("") : renderDatabaseEmptyRow(activeFilters.length)}
@@ -1390,6 +1474,28 @@ function renderRecords() {
       renderRecords();
     });
   });
+  container.querySelectorAll("[data-column-filter-toggle]").forEach((button) => {
+    button.addEventListener("click", (event) => {
+      event.stopPropagation();
+      const key = button.dataset.columnFilterToggle || "";
+      state.activeColumnFilter = state.activeColumnFilter === key ? "" : key;
+      state.focusColumnFilter = key;
+      renderRecords();
+    });
+  });
+  container.querySelectorAll("[data-column-filter-close]").forEach((button) => {
+    button.addEventListener("click", () => {
+      if (state.activeColumnFilter === button.dataset.columnFilterClose) state.activeColumnFilter = "";
+      renderRecords();
+    });
+  });
+  container.querySelectorAll("[data-column-filter-apply]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.activeColumnFilter = "";
+      state.focusColumnFilter = "";
+      renderRecords();
+    });
+  });
   container.querySelectorAll("[data-column-filter]").forEach((input) => {
     bindComposedInput(input, (currentInput) => {
       const key = currentInput.dataset.columnFilter;
@@ -1400,6 +1506,7 @@ function renderRecords() {
         delete state.columnFilters[key];
       }
       state.focusColumnFilter = key;
+      state.activeColumnFilter = key;
       renderRecords();
     });
   });
@@ -1714,21 +1821,38 @@ async function migrateLocalResearchCohorts() {
 function renderSortableHeader(key, label) {
   const active = state.sortKey === key;
   const direction = active && state.sortDirection === "asc" ? "↑" : "↓";
+  const filterValue = String(state.columnFilters?.[key] || "").trim();
+  const filterOpen = state.activeColumnFilter === key;
   return `
-    <th>
-      <button class="database-sort-header ${active ? "active" : ""}" type="button" data-sort-key="${escapeAttr(key)}" aria-label="按${escapeAttr(label)}排序">
-        <span>${escapeHtml(label)}</span>
-        <b aria-hidden="true">${active ? direction : "↕"}</b>
-      </button>
+    <th class="database-filterable-header ${filterOpen ? "is-open" : ""} ${filterValue ? "has-filter" : ""}">
+      <div class="database-header-control">
+        <button class="database-sort-header ${active ? "active" : ""}" type="button" data-sort-key="${escapeAttr(key)}" aria-label="按${escapeAttr(label)}排序">
+          <span>${escapeHtml(label)}</span>
+          <b aria-hidden="true">${active ? direction : "↕"}</b>
+        </button>
+        <button class="database-header-filter-button ${filterValue ? "active" : ""}" type="button" data-column-filter-toggle="${escapeAttr(key)}" aria-label="筛选${escapeAttr(label)}" aria-expanded="${filterOpen ? "true" : "false"}">
+          <span aria-hidden="true">▾</span>
+        </button>
+      </div>
+      ${filterOpen ? renderColumnFilterPopover(key, label) : ""}
     </th>
   `;
 }
 
-function renderColumnFilter(key, placeholder) {
+function renderColumnFilterPopover(key, label) {
+  const value = state.columnFilters?.[key] || "";
   return `
-    <th>
-      <input class="database-column-filter" data-column-filter="${escapeAttr(key)}" value="${escapeAttr(state.columnFilters?.[key] || "")}" placeholder="${escapeAttr(placeholder)}">
-    </th>
+    <div class="database-column-filter-popover" role="dialog" aria-label="筛选${escapeAttr(label)}">
+      <div class="database-column-filter-popover-head">
+        <strong>${escapeHtml(label)}</strong>
+        <button type="button" data-column-filter-close="${escapeAttr(key)}" aria-label="关闭筛选">×</button>
+      </div>
+      <input class="database-column-filter" data-column-filter="${escapeAttr(key)}" value="${escapeAttr(value)}" placeholder="输入关键词筛选">
+      <div class="database-column-filter-actions">
+        <button type="button" data-clear-table-filter="column" data-filter-key="${escapeAttr(key)}">清除</button>
+        <button type="button" data-column-filter-apply="${escapeAttr(key)}">完成</button>
+      </div>
+    </div>
   `;
 }
 
@@ -1795,9 +1919,11 @@ function clearTableFilter(type, key) {
   }
   if (type === "column" && key) {
     delete state.columnFilters[key];
+    if (state.activeColumnFilter === key) state.activeColumnFilter = "";
   }
   if (type === "all") {
     state.columnFilters = {};
+    state.activeColumnFilter = "";
   }
   renderRecords();
 }
@@ -2805,7 +2931,7 @@ async function submitTreeForm(event) {
     state.treeJob = job;
     activateMainTab("phylogeny-tab", { skipLoad: true });
     renderTreeJobProgress(job);
-    await loadTreeRuns();
+    await loadTreeRuns({ force: true });
     startTreeJobPolling(job.job_id);
   } finally {
     if (submitButton) submitButton.disabled = false;
@@ -2874,12 +3000,13 @@ function openGeneNeighborhoodModalForSelection() {
       <span>${escapeHtml(selectedRecords.slice(0, 6).map((record) => record.sample_name).join("、"))}${selectedRecords.length > 6 ? ` 等 ${selectedRecords.length} 个` : ""}</span>
     `;
   }
-  setValue("database_gene_neighborhood_center", "orfX");
-  setValue("database_gene_neighborhood_title", defaultGeneNeighborhoodTitle("orfX"));
+  setValue("database_gene_neighborhood_center", "");
+  setValue("database_gene_neighborhood_title", "");
   const titleInput = $("#database_gene_neighborhood_title");
   if (titleInput) titleInput.dataset.autoTitle = "true";
   setValue("database_gene_neighborhood_flank", "10000");
   setValue("database_gene_neighborhood_sort", "selection");
+  setValue("database_gene_neighborhood_identity", "80");
   state.geneNeighborhoodGenes = [];
   state.geneNeighborhood = null;
   const modalStatus = $("#database-gene-neighborhood-modal-status");
@@ -2897,6 +3024,7 @@ async function loadGeneNeighborhoodGeneOptions(selectedRecords) {
       body: { sample_keys: selectedRecords.map((record) => record.sample_key) },
     });
     state.geneNeighborhoodGenes = Array.isArray(result.items) ? result.items : [];
+    applyDefaultGeneNeighborhoodCenter();
     renderGeneNeighborhoodSuggestions();
     const modalStatus = $("#database-gene-neighborhood-modal-status");
     if (modalStatus) modalStatus.textContent = state.geneNeighborhoodGenes.length
@@ -2923,6 +3051,7 @@ async function submitGeneNeighborhoodForm(event) {
   const centerGene = value("database_gene_neighborhood_center");
   const title = value("database_gene_neighborhood_title") || defaultGeneNeighborhoodTitle(centerGene);
   const flankBp = Number(value("database_gene_neighborhood_flank") || 10000);
+  const identityThreshold = Math.max(50, Math.min(100, Number(value("database_gene_neighborhood_identity") || 80)));
   if (!centerGene) {
     const modalStatus = $("#database-gene-neighborhood-modal-status");
     if (modalStatus) modalStatus.textContent = "请输入中心基因名称。";
@@ -2945,6 +3074,7 @@ async function submitGeneNeighborhoodForm(event) {
     centerGene,
     flankBp,
     sortMode: value("database_gene_neighborhood_sort") || "selection",
+    identityThreshold,
     sampleNames: selectedRecords.map((record) => record.sample_name),
     message: "正在读取 GFF 注释并绘图",
   });
@@ -2956,6 +3086,7 @@ async function submitGeneNeighborhoodForm(event) {
         sample_keys: selectedRecords.map((record) => record.sample_key),
         center_gene: centerGene,
         flank_bp: flankBp,
+        blast_identity_threshold: identityThreshold,
       },
     });
     state.geneNeighborhood = result;
@@ -2992,7 +3123,7 @@ function renderGeneNeighborhoodMessage(title, message, tone = "loading") {
   `;
 }
 
-function renderGeneNeighborhood(result) {
+function renderGeneNeighborhood(result, options = {}) {
   const target = $("#database-gene-neighborhood-result");
   if (!target) return;
   try {
@@ -3002,6 +3133,7 @@ function renderGeneNeighborhood(result) {
       renderGeneNeighborhoodMessage("未能绘制基因邻域", failedRows.map((row) => `${row.sample_name}: ${row.message}`).join("；") || "没有找到可绘制的 CDS 注释。", "error");
       return;
     }
+    syncGeneNeighborhoodFlipState(result, okRows);
     const products = uniqueGeneProducts(okRows);
     const colorMap = new Map(products.map((product, index) => [product, GENE_CLUSTER_PALETTE[index % GENE_CLUSTER_PALETTE.length]]));
     const availableWidth = Math.max(760, Math.floor(target.getBoundingClientRect().width || target.clientWidth || 1120));
@@ -3010,18 +3142,169 @@ function renderGeneNeighborhood(result) {
     target.innerHTML = `
       <div class="gene-neighborhood-toolbar">
         <strong>${escapeHtml(title)}</strong>
-        <span>${escapeHtml(okRows.length)} / ${escapeHtml(result.rows?.length || 0)} 个样本可绘制 · ±${humanReadableBp(result.flank_bp)}</span>
+        <span>${escapeHtml(okRows.length)} / ${escapeHtml(result.rows?.length || 0)} 个样本可绘制 · ±${humanReadableBp(result.flank_bp)} · 连接带仅显示 BLAST identity ≥ ${formatBlastIdentity(geneNeighborhoodIdentityThreshold(result))}</span>
       </div>
+      ${renderGeneNeighborhoodRowActionBar(okRows)}
       <div class="gene-neighborhood-canvas">${svg}</div>
       ${failedRows.length ? `<div class="database-empty-state compact">${escapeHtml(failedRows.map((row) => `${row.sample_name}: ${row.message}`).join("；"))}</div>` : ""}
       ${renderGeneClusterLegend(products, colorMap)}
     `;
     const canvas = target.querySelector(".gene-neighborhood-canvas");
-    if (canvas) canvas.scrollLeft = 0;
+    if (canvas && options.resetCanvasScroll !== false) canvas.scrollLeft = 0;
+    bindGeneNeighborhoodRowActions(target);
     bindGeneNeighborhoodTooltip(target);
   } catch (error) {
     renderGeneNeighborhoodMessage("基因邻域渲染失败", error.message || "图形渲染异常。", "error");
   }
+}
+
+function rerenderGeneNeighborhoodInPlace() {
+  if (!state.geneNeighborhood) return;
+  const scrollRoot = document.scrollingElement || document.documentElement;
+  const pageLeft = window.scrollX || scrollRoot.scrollLeft || 0;
+  const pageTop = window.scrollY || scrollRoot.scrollTop || 0;
+  const oldCanvas = $("#database-gene-neighborhood-result .gene-neighborhood-canvas");
+  const canvasLeft = oldCanvas?.scrollLeft || 0;
+  const canvasTop = oldCanvas?.scrollTop || 0;
+  renderGeneNeighborhood(state.geneNeighborhood, { resetCanvasScroll: false });
+  requestAnimationFrame(() => {
+    const nextCanvas = $("#database-gene-neighborhood-result .gene-neighborhood-canvas");
+    if (nextCanvas) {
+      nextCanvas.scrollLeft = canvasLeft;
+      nextCanvas.scrollTop = canvasTop;
+    }
+    window.scrollTo(pageLeft, pageTop);
+  });
+}
+
+function geneNeighborhoodFlipKey(result, rows) {
+  const samplePart = rows.map((row) => row.sample_name || row.sample_id || "").join("|");
+  return [result?.title || "", result?.center_gene || "", result?.flank_bp || "", samplePart].join("::");
+}
+
+function geneNeighborhoodRowKey(row) {
+  return String(row?.sample_name || row?.sample_id || "").trim();
+}
+
+function syncGeneNeighborhoodFlipState(result, rows) {
+  const key = geneNeighborhoodFlipKey(result, rows);
+  if (state.geneNeighborhoodFlipKey !== key) {
+    state.geneNeighborhoodFlipKey = key;
+    state.geneNeighborhoodFlippedRows = new Set();
+    state.geneNeighborhoodRowAliases = {};
+    state.geneNeighborhoodActiveRowKey = "";
+  }
+  const valid = new Set(rows.map(geneNeighborhoodRowKey).filter(Boolean));
+  state.geneNeighborhoodFlippedRows = new Set([...state.geneNeighborhoodFlippedRows].filter((item) => valid.has(item)));
+  state.geneNeighborhoodRowAliases = Object.fromEntries(Object.entries(state.geneNeighborhoodRowAliases || {}).filter(([item]) => valid.has(item)));
+  if (state.geneNeighborhoodActiveRowKey && !valid.has(state.geneNeighborhoodActiveRowKey)) {
+    state.geneNeighborhoodActiveRowKey = "";
+  }
+}
+
+function geneNeighborhoodRowDisplayName(row) {
+  const key = geneNeighborhoodRowKey(row);
+  return String(state.geneNeighborhoodRowAliases?.[key] || row?.sample_name || key || "样本").trim();
+}
+
+function renderGeneNeighborhoodRowActionBar(rows) {
+  const activeKey = state.geneNeighborhoodActiveRowKey;
+  const row = rows.find((item) => geneNeighborhoodRowKey(item) === activeKey);
+  if (!row) {
+    return `
+      <div class="gene-neighborhood-row-hint">
+        <strong>行操作</strong>
+        <span>点击图左侧样本名称，可翻转该行方向或修改显示名称。</span>
+      </div>
+    `;
+  }
+  const flipped = state.geneNeighborhoodFlippedRows.has(activeKey);
+  const displayName = geneNeighborhoodRowDisplayName(row);
+  return `
+    <div class="gene-neighborhood-row-actionbar" aria-label="样本行操作">
+      <div>
+        <strong>${escapeHtml(row.sample_name || activeKey)}</strong>
+        <span>${flipped ? "当前行已翻转" : "当前行保持原始方向"}</span>
+      </div>
+      <label>
+        <span>显示名称</span>
+        <input id="gene-neighborhood-row-alias-input" value="${escapeAttr(displayName)}" data-gene-row-alias="${escapeAttr(activeKey)}">
+      </label>
+      <div class="gene-neighborhood-row-actions">
+        <button class="${flipped ? "is-flipped" : ""}" type="button" data-gene-row-flip="${escapeAttr(activeKey)}">${flipped ? "恢复方向" : "翻转方向"}</button>
+        <button type="button" data-gene-row-alias-apply="${escapeAttr(activeKey)}">应用名称</button>
+        <button type="button" data-gene-row-alias-clear="${escapeAttr(activeKey)}">清除名称</button>
+        <button type="button" data-gene-row-close>关闭</button>
+      </div>
+    </div>
+  `;
+}
+
+function bindGeneNeighborhoodRowActions(container) {
+  container.querySelector(".gene-neighborhood-canvas")?.addEventListener("click", (event) => {
+    const label = event.target.closest("[data-gene-row-action]");
+    if (!label) return;
+    state.geneNeighborhoodActiveRowKey = label.dataset.geneRowAction || "";
+    rerenderGeneNeighborhoodInPlace();
+  });
+  container.querySelector(".gene-neighborhood-canvas")?.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    const label = event.target.closest("[data-gene-row-action]");
+    if (!label) return;
+    event.preventDefault();
+    state.geneNeighborhoodActiveRowKey = label.dataset.geneRowAction || "";
+    rerenderGeneNeighborhoodInPlace();
+  });
+  container.querySelector(".gene-neighborhood-row-actionbar")?.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-gene-row-flip]");
+    if (button) {
+      const key = button.dataset.geneRowFlip || "";
+      if (!key) return;
+      if (state.geneNeighborhoodFlippedRows.has(key)) {
+        state.geneNeighborhoodFlippedRows.delete(key);
+      } else {
+        state.geneNeighborhoodFlippedRows.add(key);
+      }
+      state.geneNeighborhoodActiveRowKey = key;
+      rerenderGeneNeighborhoodInPlace();
+      return;
+    }
+    const apply = event.target.closest("[data-gene-row-alias-apply]");
+    if (apply) {
+      applyGeneNeighborhoodRowAlias(apply.dataset.geneRowAliasApply || "");
+      return;
+    }
+    const clear = event.target.closest("[data-gene-row-alias-clear]");
+    if (clear) {
+      const key = clear.dataset.geneRowAliasClear || "";
+      delete state.geneNeighborhoodRowAliases[key];
+      state.geneNeighborhoodActiveRowKey = key;
+      rerenderGeneNeighborhoodInPlace();
+      return;
+    }
+    if (event.target.closest("[data-gene-row-close]")) {
+      state.geneNeighborhoodActiveRowKey = "";
+      rerenderGeneNeighborhoodInPlace();
+    }
+  });
+  container.querySelector("[data-gene-row-alias]")?.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    applyGeneNeighborhoodRowAlias(event.currentTarget.dataset.geneRowAlias || "");
+  });
+}
+
+function applyGeneNeighborhoodRowAlias(key) {
+  if (!key) return;
+  const input = $("#gene-neighborhood-row-alias-input");
+  const nextName = String(input?.value || "").trim();
+  if (nextName) {
+    state.geneNeighborhoodRowAliases[key] = nextName;
+  } else {
+    delete state.geneNeighborhoodRowAliases[key];
+  }
+  state.geneNeighborhoodActiveRowKey = key;
+  rerenderGeneNeighborhoodInPlace();
 }
 
 function createGeneNeighborhoodRun(partial) {
@@ -3052,16 +3335,23 @@ function renderGeneNeighborhoodRuns() {
     target.innerHTML = `<div class="database-tree-history-empty">还没有基因邻域结果。</div>`;
     return;
   }
-  target.innerHTML = runs.map((run) => {
+  const filteredRuns = filterGeneNeighborhoodRuns(runs);
+  if (!filteredRuns.length) {
+    target.innerHTML = `<div class="database-tree-history-empty">没有匹配的基因邻域结果。</div>`;
+    return;
+  }
+  target.innerHTML = filteredRuns.map((run) => {
     const statusLabelText = run.status === "completed" ? "完成" : run.status === "failed" ? "失败" : "运行中";
-    const actions = run.status === "completed"
-      ? `<div class="database-tree-history-actions"><button class="primary" type="button" data-gene-run-open="${escapeAttr(run.id)}">打开</button></div>`
-      : "";
+    const actions = [
+      run.status === "completed" ? `<button class="primary" type="button" data-gene-run-open="${escapeAttr(run.id)}">打开</button>` : "",
+      `<button class="danger" type="button" data-gene-run-delete="${escapeAttr(run.id)}">删除</button>`,
+    ].filter(Boolean).join("");
     const sampleCount = (run.sampleNames || []).length;
     const displayTitle = run.title || defaultGeneNeighborhoodTitle(run.centerGene);
     const parameterText = [
       run.centerGene ? `中心基因 ${run.centerGene}` : "",
       run.flankBp ? `范围 ±${humanReadableBp(run.flankBp)}` : "",
+      run.identityThreshold ? `BLAST identity ≥ ${run.identityThreshold}%` : "",
       run.sortMode ? `排序 ${geneNeighborhoodSortLabel(run.sortMode)}` : "",
     ].filter(Boolean).join(" · ");
     return `
@@ -3072,14 +3362,62 @@ function renderGeneNeighborhoodRuns() {
           ${parameterText ? `<span class="database-tree-history-params">${escapeHtml(parameterText)}</span>` : ""}
           ${run.message ? `<p>${escapeHtml(run.message)}</p>` : ""}
         </div>
-        ${actions}
+        <div class="database-tree-history-actions">${actions}</div>
       </article>
     `;
   }).join("");
 }
 
+function filterGeneNeighborhoodRuns(runs) {
+  const query = String(state.geneRunSearch || "").trim().toLowerCase();
+  const status = state.geneRunStatusFilter || "all";
+  return runs.filter((run) => {
+    if (status !== "all" && (run.status || "running") !== status) return false;
+    if (!query) return true;
+    const haystack = [
+      run.title,
+      run.centerGene,
+      run.message,
+      run.status,
+      ...(run.sampleNames || []),
+    ].join(" ").toLowerCase();
+    return haystack.includes(query);
+  });
+}
+
+function deleteGeneNeighborhoodRun(runId) {
+  if (!runId) return;
+  const run = state.geneNeighborhoodRuns.find((item) => item.id === runId);
+  const label = run?.title || run?.centerGene || "该基因邻域结果";
+  if (!window.confirm(`删除 ${label}？此操作只删除本机保存的结果记录。`)) return;
+  state.geneNeighborhoodRuns = state.geneNeighborhoodRuns.filter((item) => item.id !== runId);
+  if (state.geneNeighborhood === run?.result) {
+    state.geneNeighborhood = null;
+    renderGeneNeighborhoodMessage("已删除当前基因邻域结果", "可从样本列表重新生成。", "loading");
+    toggleGeneNeighborhoodExport(false);
+  }
+  saveGeneNeighborhoodRuns();
+  renderGeneNeighborhoodRuns();
+  showToast("基因邻域结果已删除");
+}
+
 function geneNeighborhoodSortLabel(value) {
   return ({ selection: "当前选择顺序", center: "中心基因坐标", sample: "样本名称" }[value] || value || "-");
+}
+
+function applyDefaultGeneNeighborhoodCenter() {
+  const input = $("#database_gene_neighborhood_center");
+  if (!input || input.value.trim()) return;
+  const candidates = state.geneNeighborhoodGenes || [];
+  const preferred = ["accD", "aroC", "abcZ", "adk", "porA", "penA"];
+  const selected = preferred
+    .map((name) => candidates.find((item) => String(item.value || "").toLowerCase() === name.toLowerCase()))
+    .find(Boolean)
+    || candidates.find((item) => item.kind === "gene" && item.value)
+    || candidates.find((item) => item.value);
+  if (!selected?.value) return;
+  setValue("database_gene_neighborhood_center", selected.value);
+  syncGeneNeighborhoodTitleFromCenter(true);
 }
 
 function loadGeneNeighborhoodRuns() {
@@ -3112,7 +3450,7 @@ function syncGeneNeighborhoodTitleFromCenter(force = false) {
   if (!input) return;
   const shouldSync = force || input.dataset.autoTitle !== "false" || !input.value.trim();
   if (!shouldSync) return;
-  input.value = defaultGeneNeighborhoodTitle(value("database_gene_neighborhood_center") || "orfX");
+  input.value = defaultGeneNeighborhoodTitle(value("database_gene_neighborhood_center") || "gene");
   input.dataset.autoTitle = "true";
 }
 
@@ -3129,7 +3467,6 @@ function sortedGeneNeighborhoodRows(rows) {
 }
 
 const GENE_CLUSTER_PALETTE = ["#4e79a7", "#59a14f", "#f28e2b", "#b07aa1", "#76b7b2", "#edc948", "#e15759", "#9c755f", "#86bc86", "#8cd17d", "#a0cbe8", "#ffbe7d"];
-
 function buildGeneNeighborhoodSvg(rows, result, colorMap, options = {}) {
   const longestSampleName = rows.reduce((max, row) => Math.max(max, String(row.sample_name || "").length), 0);
   const sampleLabelWidth = Math.min(320, Math.max(212, 28 + longestSampleName * 7.8));
@@ -3153,33 +3490,48 @@ function buildGeneNeighborhoodSvg(rows, result, colorMap, options = {}) {
     const domainStart = Number(row.window_start) - domainPadding.left;
     const domainEnd = Number(row.window_end) + domainPadding.right;
     const scale = plotWidth / Math.max(1, domainEnd - domainStart);
+    const flipped = state.geneNeighborhoodFlippedRows.has(geneNeighborhoodRowKey(row));
     const genes = (row.genes || []).map((gene) => {
       const rawX1 = plotLeft + (Number(gene.start) - domainStart) * scale;
       const rawX2 = plotLeft + (Number(gene.end) - domainStart) * scale;
-      const x1 = Math.min(rawX1, rawX2);
-      const x2 = Math.max(rawX1, rawX2);
-      return { gene, x1, x2, width: Math.max(8, x2 - x1) };
+      const baseX1 = Math.min(rawX1, rawX2);
+      const baseX2 = Math.max(rawX1, rawX2);
+      const x1 = flipped ? plotLeft + plotWidth - (baseX2 - plotLeft) : baseX1;
+      const x2 = flipped ? plotLeft + plotWidth - (baseX1 - plotLeft) : baseX2;
+      return { gene, x1, x2, width: Math.max(8, x2 - x1), flipped };
     });
-    return { row, y, scale, domainStart, genes };
+    return { row, y, scale, domainStart, genes, flipped };
   });
-  parts.push(renderGeneNeighborhoodLinks(rowLayouts, colorMap));
+  parts.push(renderGeneNeighborhoodLinks(rowLayouts, colorMap, result));
   rows.forEach((row, rowIndex) => {
     const layout = rowLayouts[rowIndex];
     const y = layout.y;
     parts.push(`<line class="gene-cluster-baseline" x1="${plotLeft}" y1="${y}" x2="${plotLeft + plotWidth}" y2="${y}"></line>`);
-    layout.genes.forEach(({ gene, x1, width: w }) => {
+    layout.genes.forEach(({ gene, x1, width: w, flipped }) => {
       const isCenter = [gene.gene, gene.label, gene.locus_tag].some((item) => String(item || "").toLowerCase() === centerGene)
         || (Number(gene.start) === Number(row.center_start) && Number(gene.end) === Number(row.center_end));
       const color = colorMap.get(gene.product || "hypothetical protein") || "#dbe4ef";
-      parts.push(arrowPath(x1, y - arrowHeight / 2, w, arrowHeight, gene.strand === "-" ? "left" : "right", color, isCenter, gene, row.sample_name));
+      const nativeDirection = gene.strand === "-" ? "left" : "right";
+      const direction = flipped ? (nativeDirection === "left" ? "right" : "left") : nativeDirection;
+      parts.push(arrowPath(x1, y - arrowHeight / 2, w, arrowHeight, direction, color, isCenter, gene, row.sample_name, flipped));
     });
-    const cx1 = plotLeft + (Number(row.center_start) - layout.domainStart) * layout.scale;
-    const cx2 = plotLeft + (Number(row.center_end) - layout.domainStart) * layout.scale;
+    const rawCx1 = plotLeft + (Number(row.center_start) - layout.domainStart) * layout.scale;
+    const rawCx2 = plotLeft + (Number(row.center_end) - layout.domainStart) * layout.scale;
+    const baseCx1 = Math.min(rawCx1, rawCx2);
+    const baseCx2 = Math.max(rawCx1, rawCx2);
+    const cx1 = layout.flipped ? plotLeft + plotWidth - (baseCx2 - plotLeft) : baseCx1;
+    const cx2 = layout.flipped ? plotLeft + plotWidth - (baseCx1 - plotLeft) : baseCx2;
     parts.push(`<rect class="gene-cluster-focus" x="${Math.min(cx1, cx2) - 6}" y="${y - 26}" width="${Math.max(12, Math.abs(cx2 - cx1) + 12)}" height="52"></rect>`);
   });
   rows.forEach((row, rowIndex) => {
     const y = top + rowIndex * rowGap;
-    parts.push(`<text class="gene-cluster-sample" x="${sampleLabelWidth}" y="${y + 5}" text-anchor="end">${escapeHtml(row.sample_name)}</text>`);
+    const rowKey = geneNeighborhoodRowKey(row);
+    const isActive = state.geneNeighborhoodActiveRowKey === rowKey;
+    const sampleClass = ["gene-cluster-sample", isActive ? "is-active" : ""].filter(Boolean).join(" ");
+    parts.push(`<text class="${sampleClass}" x="${sampleLabelWidth}" y="${y + 5}" text-anchor="end" tabindex="0" role="button" data-gene-row-action="${escapeAttr(rowKey)}"><title>${escapeHtml(row.sample_name || rowKey)} · 点击调整该行</title>${escapeHtml(geneNeighborhoodRowDisplayName(row))}</text>`);
+    if (state.geneNeighborhoodFlippedRows.has(rowKey)) {
+      parts.push(`<text class="gene-cluster-flip-label" x="${sampleLabelWidth}" y="${y + 21}" text-anchor="end">已翻转</text>`);
+    }
   });
   parts.push("</svg>");
   return parts.join("");
@@ -3203,8 +3555,10 @@ function geneNeighborhoodDomainPadding(rows) {
   }, { left: 0, right: 0 });
 }
 
-function renderGeneNeighborhoodLinks(rowLayouts, colorMap) {
+function renderGeneNeighborhoodLinks(rowLayouts, colorMap, result = {}) {
   const parts = [];
+  const explicitLinks = geneNeighborhoodExplicitBlastLinkMap(result);
+  const identityThreshold = geneNeighborhoodIdentityThreshold(result);
   for (let index = 0; index < rowLayouts.length - 1; index += 1) {
     const upper = rowLayouts[index];
     const lower = rowLayouts[index + 1];
@@ -3220,15 +3574,144 @@ function renderGeneNeighborhoodLinks(rowLayouts, colorMap) {
       const matches = lowerByProduct.get(product);
       if (!matches?.length) return;
       const topMid = (topItem.x1 + topItem.x2) / 2;
-      const bottomItem = matches.slice().sort((a, b) => Math.abs(((a.x1 + a.x2) / 2) - topMid) - Math.abs(((b.x1 + b.x2) / 2) - topMid))[0];
+      const supportedMatches = matches
+        .map((bottomItem) => ({
+          item: bottomItem,
+          evidence: geneNeighborhoodBlastEvidence(topItem, bottomItem, upper.row, lower.row, explicitLinks),
+        }))
+        .filter(({ evidence }) => evidence && evidence.identity >= identityThreshold);
+      if (!supportedMatches.length) return;
+      const { item: bottomItem, evidence } = supportedMatches
+        .sort((a, b) => Math.abs(((a.item.x1 + a.item.x2) / 2) - topMid) - Math.abs(((b.item.x1 + b.item.x2) / 2) - topMid))[0];
       const color = colorMap.get(product) || "#64748b";
-      parts.push(`<polygon class="gene-cluster-link" points="${topItem.x1},${upper.y + 11} ${topItem.x2},${upper.y + 11} ${bottomItem.x2},${lower.y - 11} ${bottomItem.x1},${lower.y - 11}" fill="${escapeAttr(color)}"><title>${escapeHtml(product)}</title></polygon>`);
+      parts.push(`<polygon class="gene-cluster-link" points="${topItem.x1},${upper.y + 11} ${topItem.x2},${upper.y + 11} ${bottomItem.x2},${lower.y - 11} ${bottomItem.x1},${lower.y - 11}" fill="${escapeAttr(color)}"><title>${escapeHtml(`${product} · BLAST identity ${formatBlastIdentity(evidence.identity)}`)}</title></polygon>`);
     });
   }
   return parts.join("");
 }
 
-function arrowPath(x, y, width, height, direction, fill, highlighted, gene, sampleName) {
+function geneNeighborhoodExplicitBlastLinkMap(result = {}) {
+  const map = new Map();
+  const links = [
+    ...(Array.isArray(result.blast_links) ? result.blast_links : []),
+    ...(Array.isArray(result.homology_links) ? result.homology_links : []),
+    ...(Array.isArray(result.links) ? result.links : []),
+  ];
+  links.forEach((link) => {
+    const identity = parseNumericPercent(link.identity ?? link.pident ?? link.percent_identity ?? link.blast_identity);
+    if (identity === null) return;
+    const sourceSample = link.source_sample || link.sample_a || link.query_sample || link.from_sample;
+    const targetSample = link.target_sample || link.sample_b || link.subject_sample || link.to_sample;
+    const sourceGene = link.source_gene || link.gene_a || link.query_gene || link.from_gene || link.source_locus_tag || link.query_locus_tag;
+    const targetGene = link.target_gene || link.gene_b || link.subject_gene || link.to_gene || link.target_locus_tag || link.subject_locus_tag;
+    const sourceKeys = geneNeighborhoodExplicitLinkKeys(sourceSample, sourceGene, link.source_product || link.product);
+    const targetKeys = geneNeighborhoodExplicitLinkKeys(targetSample, targetGene, link.target_product || link.product);
+    sourceKeys.forEach((sourceKey) => {
+      targetKeys.forEach((targetKey) => {
+        map.set(`${sourceKey}=>${targetKey}`, { identity, source: "blast" });
+        map.set(`${targetKey}=>${sourceKey}`, { identity, source: "blast" });
+      });
+    });
+  });
+  return map;
+}
+
+function geneNeighborhoodExplicitLinkKeys(sample, gene, product) {
+  const sampleText = String(sample || "").trim();
+  return [gene, product]
+    .map((item) => String(item || "").trim())
+    .filter(Boolean)
+    .flatMap((item) => {
+      const keys = [`gene:${item.toLowerCase()}`];
+      if (sampleText) keys.push(`sample:${sampleText.toLowerCase()}|gene:${item.toLowerCase()}`);
+      return keys;
+    });
+}
+
+function geneNeighborhoodBlastEvidence(topItem, bottomItem, upperRow, lowerRow, explicitLinks) {
+  const explicit = geneNeighborhoodExplicitEvidence(topItem.gene, bottomItem.gene, upperRow, lowerRow, explicitLinks);
+  if (explicit) return explicit;
+  const hit = geneNeighborhoodHitEvidence(topItem.gene, bottomItem.gene, upperRow, lowerRow);
+  if (hit) return hit;
+  return null;
+}
+
+function geneNeighborhoodExplicitEvidence(topGene, bottomGene, upperRow, lowerRow, explicitLinks) {
+  const topKeys = geneNeighborhoodGeneLinkKeys(upperRow, topGene);
+  const bottomKeys = geneNeighborhoodGeneLinkKeys(lowerRow, bottomGene);
+  for (const topKey of topKeys) {
+    for (const bottomKey of bottomKeys) {
+      const evidence = explicitLinks.get(`${topKey}=>${bottomKey}`);
+      if (evidence) return evidence;
+    }
+  }
+  return null;
+}
+
+function geneNeighborhoodGeneLinkKeys(row, gene) {
+  const sample = String(row?.sample_name || row?.sample_key || "").trim().toLowerCase();
+  const values = [gene?.id, gene?.locus_tag, gene?.gene, gene?.label, gene?.product]
+    .map((item) => String(item || "").trim().toLowerCase())
+    .filter(Boolean);
+  return values.flatMap((value) => {
+    const keys = [`gene:${value}`];
+    if (sample) keys.push(`sample:${sample}|gene:${value}`);
+    return keys;
+  });
+}
+
+function geneNeighborhoodHitEvidence(topGene, bottomGene, upperRow, lowerRow) {
+  const topHit = geneNeighborhoodBestHitForGene(topGene, bottomGene, lowerRow);
+  if (topHit) return topHit;
+  const bottomHit = geneNeighborhoodBestHitForGene(bottomGene, topGene, upperRow);
+  if (bottomHit) return bottomHit;
+  return null;
+}
+
+function geneNeighborhoodBestHitForGene(sourceGene, targetGene, targetRow) {
+  const hits = [
+    ...(Array.isArray(sourceGene?.blast_hits) ? sourceGene.blast_hits : []),
+    ...(Array.isArray(sourceGene?.homology_hits) ? sourceGene.homology_hits : []),
+    ...(Array.isArray(sourceGene?.links) ? sourceGene.links : []),
+  ];
+  const targetKeys = new Set(geneNeighborhoodGeneLinkKeys(targetRow, targetGene));
+  for (const hit of hits) {
+    const identity = parseNumericPercent(hit.identity ?? hit.pident ?? hit.percent_identity ?? hit.blast_identity);
+    if (identity === null) continue;
+    const hitKeys = geneNeighborhoodExplicitLinkKeys(
+      hit.sample || hit.sample_name || hit.target_sample || hit.subject_sample,
+      hit.gene || hit.target_gene || hit.subject_gene || hit.locus_tag || hit.target_locus_tag || hit.subject_locus_tag,
+      hit.product || hit.target_product || hit.subject_product,
+    );
+    if (hitKeys.some((key) => targetKeys.has(key))) return { identity, source: "blast" };
+  }
+  return null;
+}
+
+function parseNumericPercent(value) {
+  if (value === null || value === undefined || value === "") return null;
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) return null;
+    return value > 0 && value <= 1 ? value * 100 : value;
+  }
+  const match = String(value).replace("%", "").trim().match(/-?\d+(?:\.\d+)?/);
+  if (!match) return null;
+  const number = Number(match[0]);
+  if (!Number.isFinite(number)) return null;
+  return number > 0 && number <= 1 ? number * 100 : number;
+}
+
+function formatBlastIdentity(value) {
+  const number = parseNumericPercent(value);
+  if (number === null) return "-";
+  return `${Number(number.toFixed(number >= 99.95 ? 0 : 1))}%`;
+}
+
+function geneNeighborhoodIdentityThreshold(result = {}) {
+  return parseNumericPercent(result.blast_identity_threshold) ?? 80;
+}
+
+function arrowPath(x, y, width, height, direction, fill, highlighted, gene, sampleName, flipped = false) {
   const head = Math.min(14, Math.max(7, width * 0.28));
   const points = direction === "left"
     ? [[x + width, y], [x + head, y], [x, y + height / 2], [x + head, y + height], [x + width, y + height]]
@@ -3238,8 +3721,8 @@ function arrowPath(x, y, width, height, direction, fill, highlighted, gene, samp
   const start = formatNumber(gene?.start);
   const end = formatNumber(gene?.end);
   const strand = gene?.strand === "-" ? "反向链 (-)" : "正向链 (+)";
-  const title = [highlighted ? "中心基因" : "", geneName, product].filter(Boolean).join(" · ");
-  return `<polygon class="gene-arrow ${highlighted ? "is-center" : ""}" tabindex="0" role="img" aria-label="${escapeAttr(title)}" points="${points.map((point) => point.join(",")).join(" ")}" fill="${escapeAttr(fill)}" data-gene-name="${escapeAttr(geneName)}" data-gene-product="${escapeAttr(product)}" data-gene-sample="${escapeAttr(sampleName || "-")}" data-gene-location="${escapeAttr(`${start}-${end} bp`)}" data-gene-strand="${escapeAttr(strand)}" data-gene-locus="${escapeAttr(gene?.locus_tag || "")}"><title>${escapeHtml(title)}</title></polygon>`;
+  const title = [highlighted ? "中心基因" : "", flipped ? "该行已翻转" : "", geneName, product].filter(Boolean).join(" · ");
+  return `<polygon class="gene-arrow ${highlighted ? "is-center" : ""}" tabindex="0" role="img" aria-label="${escapeAttr(title)}" points="${points.map((point) => point.join(",")).join(" ")}" fill="${escapeAttr(fill)}" data-gene-name="${escapeAttr(geneName)}" data-gene-product="${escapeAttr(product)}" data-gene-sample="${escapeAttr(sampleName || "-")}" data-gene-location="${escapeAttr(`${start}-${end} bp`)}" data-gene-strand="${escapeAttr(strand)}" data-gene-flipped="${flipped ? "已翻转" : "原始方向"}" data-gene-locus="${escapeAttr(gene?.locus_tag || "")}"><title>${escapeHtml(title)}</title></polygon>`;
 }
 
 function bindGeneNeighborhoodTooltip(container) {
@@ -3283,6 +3766,7 @@ function showGeneNeighborhoodTooltip(tooltip, node) {
       <div><dt>样本</dt><dd>${escapeHtml(node.dataset.geneSample || "-")}</dd></div>
       <div><dt>位置</dt><dd>${escapeHtml(node.dataset.geneLocation || "-")}</dd></div>
       <div><dt>方向</dt><dd>${escapeHtml(node.dataset.geneStrand || "-")}</dd></div>
+      <div><dt>显示</dt><dd>${escapeHtml(node.dataset.geneFlipped || "原始方向")}</dd></div>
     </dl>
   `;
   tooltip.classList.remove("hidden");
@@ -3393,7 +3877,7 @@ function exportGeneNeighborhood(type) {
   const clone = buildGeneNeighborhoodExportSvg(svg);
   clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
   const style = document.createElementNS("http://www.w3.org/2000/svg", "style");
-  style.textContent = `.gene-cluster-title{font:700 24px serif;fill:#111827}.gene-cluster-sample{font:700 12px sans-serif;fill:#17233a}.gene-cluster-baseline{stroke:#334155;stroke-width:1}.gene-cluster-link{opacity:.18;stroke:rgba(23,35,58,.26);stroke-width:.6}.gene-arrow{stroke:#17233a;stroke-width:.7}.gene-arrow.is-center{stroke:#0f2f5f;stroke-width:2}.gene-cluster-focus{fill:none;stroke:#16325c;stroke-width:3;stroke-dasharray:8 7}.gene-export-legend-title{font:800 14px sans-serif;fill:#17233a}.gene-export-legend-note{font:700 11px sans-serif;fill:#64748b}.gene-export-legend-label{font:700 11px sans-serif;fill:#334155}`;
+  style.textContent = `.gene-cluster-title{font:700 24px serif;fill:#111827}.gene-cluster-sample{font:700 12px sans-serif;fill:#17233a}.gene-cluster-sample.is-active{fill:#355c94}.gene-cluster-flip-label{font:800 10px sans-serif;fill:#355c94}.gene-cluster-baseline{stroke:#334155;stroke-width:1}.gene-cluster-link{opacity:.18;stroke:rgba(23,35,58,.26);stroke-width:.6}.gene-arrow{stroke:#17233a;stroke-width:.7}.gene-arrow.is-center{stroke:#0f2f5f;stroke-width:2}.gene-cluster-focus{fill:none;stroke:#16325c;stroke-width:3;stroke-dasharray:8 7}.gene-export-legend-title{font:800 14px sans-serif;fill:#17233a}.gene-export-legend-note{font:700 11px sans-serif;fill:#64748b}.gene-export-legend-label{font:700 11px sans-serif;fill:#334155}`;
   clone.insertBefore(style, clone.firstChild);
   const svgText = new XMLSerializer().serializeToString(clone);
   const filename = `${safeDownloadName(geneNeighborhoodDisplayTitle(state.geneNeighborhood) || value("database_gene_neighborhood_center") || "gene_cluster")}.${type}`;
@@ -3528,7 +4012,7 @@ async function pollTreeJob(jobId) {
   if (!isTreeJobActive(job)) {
     stopTreeJobPolling();
     if (job.status === "completed") {
-      await loadTreeRuns();
+      await loadTreeRuns({ force: true });
       const parameters = job.parameters || {};
       showToast(`${treeCombinationLabel(parameters.tree_data_mode || parameters.mode, parameters.tree_method || "ml")}已生成`);
     }
@@ -3634,19 +4118,88 @@ function stageLabel(stage) {
   }[stage] || "运行中");
 }
 
-async function loadTreeRuns() {
+const TREE_RUNS_CACHE_KEY = "databaseTreeRunsCache";
+
+function restoreCachedTreeRuns() {
+  if (state.treeRunsLoaded) return;
+  try {
+    const cached = JSON.parse(sessionStorage.getItem(TREE_RUNS_CACHE_KEY) || "null");
+    if (Array.isArray(cached?.items)) {
+      state.treeRuns = cached.items;
+      state.treeRunsLoaded = true;
+      renderTreeRuns();
+    }
+  } catch {}
+}
+
+function cacheTreeRuns(items) {
+  try {
+    sessionStorage.setItem(TREE_RUNS_CACHE_KEY, JSON.stringify({ items, cached_at: new Date().toISOString() }));
+  } catch {}
+}
+
+function renderTreeRuns(message = "") {
   const target = $("#database-tree-history-list");
   if (!target) return;
+  const items = state.treeRuns || [];
+  const filteredItems = filterTreeRuns(items);
+  target.innerHTML = filteredItems.length
+    ? filteredItems.map(renderTreeRunCard).join("")
+    : `<div class="database-tree-history-empty">${escapeHtml(items.length ? "没有匹配的进化树结果。" : (message || "还没有历史树结果。"))}</div>`;
+}
+
+function filterTreeRuns(items) {
+  const query = String(state.treeRunSearch || "").trim().toLowerCase();
+  const filter = state.treeRunFilter || "all";
+  return items.filter((item) => {
+    const treeDataMode = item.tree_data_mode || item.mode || "whole_genome";
+    const treeMethod = item.tree_method || (item.method === "minimum_spanning_tree" ? "mst" : "ml");
+    if (filter !== "all" && filter !== treeDataMode && filter !== treeMethod) return false;
+    if (!query) return true;
+    const parameters = item.parameters || {};
+    const haystack = [
+      item.label,
+      item.locus,
+      item.note,
+      treeDataMode,
+      treeMethod,
+      parameters.model,
+      parameters.mst_algorithm,
+      parameters.mst_distance_source,
+      item.tree_id,
+    ].join(" ").toLowerCase();
+    return haystack.includes(query);
+  });
+}
+
+async function loadTreeRuns(options = {}) {
+  const { force = false, showLoading = false } = options;
+  const target = $("#database-tree-history-list");
+  if (!target) return;
+  restoreCachedTreeRuns();
   renderTreeJobProgress(state.treeJob);
-  target.innerHTML = `<div class="database-tree-history-empty">正在加载历史结果...</div>`;
+  if (state.treeRunsLoading && !force) return;
+  if (showLoading && !state.treeRunsLoaded) {
+    target.innerHTML = `<div class="database-tree-history-empty">正在加载历史结果...</div>`;
+  } else if (state.treeRunsLoaded) {
+    renderTreeRuns();
+  }
+  state.treeRunsLoading = true;
   try {
     const data = await requestJson("/api/database/tree-runs");
     const items = data.items || [];
-    target.innerHTML = items.length
-      ? items.map(renderTreeRunCard).join("")
-      : `<div class="database-tree-history-empty">还没有历史树结果。</div>`;
+    state.treeRuns = items;
+    state.treeRunsLoaded = true;
+    cacheTreeRuns(items);
+    renderTreeRuns();
   } catch (error) {
-    target.innerHTML = `<div class="database-tree-history-empty is-error">${escapeHtml(error.message || "历史结果加载失败")}</div>`;
+    if (!state.treeRunsLoaded) {
+      target.innerHTML = `<div class="database-tree-history-empty is-error">${escapeHtml(error.message || "历史结果加载失败")}</div>`;
+    } else {
+      showToast(error.message || "历史结果刷新失败");
+    }
+  } finally {
+    state.treeRunsLoading = false;
   }
 }
 
@@ -3678,9 +4231,22 @@ function renderTreeRunCard(item) {
         <a class="primary" href="${escapeAttr(item.grapetree_url)}">打开</a>
         <a href="${escapeAttr(item.newick_url)}" target="_blank" rel="noopener">Newick</a>
         <a href="${escapeAttr(item.metadata_url)}" target="_blank" rel="noopener">元数据</a>
+        <button class="danger" type="button" data-tree-run-delete="${escapeAttr(item.tree_id)}">删除</button>
       </div>
     </article>
   `;
+}
+
+async function deleteTreeRun(treeId) {
+  if (!treeId) return;
+  const item = state.treeRuns.find((run) => run.tree_id === treeId);
+  const label = item?.label || item?.tree_id || "该进化树结果";
+  if (!window.confirm(`删除 ${label}？此操作会删除服务器上的结果文件。`)) return;
+  await requestJson(`/api/database/tree-runs/${encodeURIComponent(treeId)}`, { method: "DELETE", body: {} });
+  state.treeRuns = state.treeRuns.filter((run) => run.tree_id !== treeId);
+  cacheTreeRuns(state.treeRuns);
+  renderTreeRuns();
+  showToast("进化树结果已删除");
 }
 
 function formatTreeRunTime(value) {
@@ -4147,6 +4713,7 @@ function renderSampleAnalysisResult(result, targetContent = null) {
     <div class="sample-result-shell">
       <aside class="sample-result-nav" aria-label="分析结果分区">
         ${sections.map(([key, label], index) => `<button class="${index === 0 ? "active" : ""}" type="button" data-sample-result-section="${escapeAttr(key)}">${escapeHtml(label)}</button>`).join("")}
+        <button class="sample-result-back-button" type="button" data-sample-result-back>返回样本列表</button>
       </aside>
       <div class="sample-result-main">
         <section id="sample-result-overview" class="sample-result-section">
@@ -4511,12 +5078,17 @@ function sampleResultReadableBytes(value) {
 }
 
 function handleSampleResultAction(event) {
+  const backButton = event.target.closest("[data-sample-result-back]");
+  if (backButton) {
+    closeSampleAnalysisDetail();
+    return;
+  }
   const sectionButton = event.target.closest("[data-sample-result-section]");
   if (sectionButton) {
     const key = sectionButton.dataset.sampleResultSection;
     const section = $(`#sample-result-${CSS.escape(key)}`);
     section?.scrollIntoView({ behavior: "smooth", block: "start" });
-    sectionButton.closest(".sample-result-nav")?.querySelectorAll("button").forEach((button) => button.classList.toggle("active", button === sectionButton));
+    sectionButton.closest(".sample-result-nav")?.querySelectorAll("[data-sample-result-section]").forEach((button) => button.classList.toggle("active", button === sectionButton));
     return;
   }
   const button = event.target.closest("[data-sample-result-export]");
@@ -5820,6 +6392,7 @@ function PubmlstOverview({ knowledge, topLoci, recentUpdates, totalAlleles, dnaL
         </div>
         <div class="knowledge-pubmlst-actions">
           <button id="update-pubmlst-button" class="resistance-button resistance-button-primary" type="button" data-pubmlst-update>更新 PubMLST</button>
+          <button class="resistance-button resistance-button-secondary" type="button" data-pubmlst-snapshot>保存当前版本</button>
           <button id="refresh-knowledge-button" class="resistance-button resistance-button-secondary" type="button" data-pubmlst-refresh>刷新状态</button>
         </div>
       </div>
@@ -5836,6 +6409,38 @@ function PubmlstOverview({ knowledge, topLoci, recentUpdates, totalAlleles, dnaL
         <span>状态：${escapeHtml(`${formatNumber(Number(knowledge.coding_locus_count || 0))} coding loci · ${formatNumber(Number(knowledge.variable_length_locus_count || 0))} length varies · ${formatNumber(Number(knowledge.metadata_file_count || 0))} meta JSON`)}</span>
         <span>Top locus：${escapeHtml(topText)}</span>
         <span>最近更新：${escapeHtml(recentText)}</span>
+      </div>
+      ${PubmlstVersionPanel(knowledge.versions || [])}
+    </section>
+  `;
+}
+
+function PubmlstVersionPanel(versions) {
+  const rows = Array.isArray(versions) ? versions.slice(0, 6) : [];
+  return `
+    <section class="pubmlst-version-panel" aria-label="PubMLST 版本控制">
+      <div class="pubmlst-version-head">
+        <div>
+          <strong>版本控制</strong>
+          <span>${rows.length ? `最近 ${rows.length} 个快照` : "尚未保存 PubMLST 版本"}</span>
+        </div>
+      </div>
+      <div class="pubmlst-version-list">
+        ${rows.map((item, index) => `
+          <article class="pubmlst-version-card ${index === 0 ? "is-latest" : ""}">
+            <div>
+              <strong>${escapeHtml(item.version_label || item.version_id || "-")}</strong>
+              <span>${escapeHtml([item.reason, item.operator, formatDateTime(item.created_at)].filter(Boolean).join(" · "))}</span>
+            </div>
+            <div class="pubmlst-version-metrics">
+              <span>Loci ${escapeHtml(formatNumber(Number(item.locus_count || 0)))}</span>
+              <span>Alleles ${escapeHtml(formatNumber(Number(item.total_alleles || 0)))}</span>
+              <span>变更 ${escapeHtml(formatNumber(Number(item.changed_file_count || 0)))}</span>
+              ${Number(item.deleted_file_count || 0) ? `<span>删除 ${escapeHtml(formatNumber(Number(item.deleted_file_count || 0)))}</span>` : ""}
+            </div>
+            <button class="resistance-button resistance-button-secondary" type="button" data-pubmlst-restore="${escapeAttr(item.version_id || "")}" ${index === 0 ? "disabled" : ""}>${index === 0 ? "当前最近" : "回退到此版本"}</button>
+          </article>
+        `).join("") || `<article class="pubmlst-version-empty">点击“保存当前版本”先建立基线；之后每次 PubMLST 更新完成都会自动生成快照。</article>`}
       </div>
     </section>
   `;
@@ -5958,9 +6563,12 @@ function EvidenceBadge(value) {
 
 function SourceLink(item) {
   const source = item.sourceInfo || parseSourceInfo(item.source);
-  const label = [source.type, source.id].filter(Boolean).join(": ") || source.type || "Internal";
-  if (!source.url) return `<span class="resistance-source-link is-plain">${escapeHtml(label)}</span>`;
-  return `<a class="resistance-source-link" href="${escapeAttr(source.url)}" target="_blank" rel="noopener" title="${escapeAttr(source.url)}"><span>${escapeHtml(label)}</span><span aria-hidden="true">↗</span></a>`;
+  const sources = Array.isArray(source.sources) && source.sources.length ? source.sources : [source];
+  return sources.map((entry) => {
+    const label = [entry.type, entry.id].filter(Boolean).join(": ") || entry.type || "Internal";
+    if (!entry.url || !/^https?:\/\//i.test(entry.url)) return `<span class="resistance-source-link is-plain">${escapeHtml(label)}</span>`;
+    return `<a class="resistance-source-link" href="${escapeAttr(entry.url)}" target="_blank" rel="noopener" title="${escapeAttr(entry.url)}"><span>${escapeHtml(label)}</span><span aria-hidden="true">↗</span></a>`;
+  }).join("");
 }
 
 function TablePagination({ page, pageSize, totalPages, totalRows }) {
@@ -6040,6 +6648,13 @@ function renderDetailSection(title, rows) {
 
 function EditSiteModal(row) {
   const ruleId = row.rule_id || "";
+  const suggestions = buildAmrEditorSuggestions(state.amrSiteDraftRows);
+  const listIds = {
+    gene: `amr-editor-gene-options-${ruleId || "new"}`,
+    drug: `amr-editor-drug-options-${ruleId || "new"}`,
+    drugClass: `amr-editor-drug-class-options-${ruleId || "new"}`,
+    interpretation: `amr-editor-interpretation-options-${ruleId || "new"}`,
+  };
   return `
     <div class="edit-site-modal" role="dialog" aria-modal="true" aria-label="编辑耐药位点">
       <div class="edit-site-backdrop" data-amr-rule-close></div>
@@ -6052,11 +6667,11 @@ function EditSiteModal(row) {
           <button type="button" data-amr-rule-close>关闭</button>
         </div>
         <div class="edit-site-grid">
-          ${renderAmrEditorField(ruleId, "gene", "Gene *", row.gene, "penA")}
+          ${renderAmrEditorField(ruleId, "gene", "Gene *", row.gene, "penA", { listId: listIds.gene })}
           ${renderAmrEditorField(ruleId, "protein_change", "Mutation *", row.protein_change || row.nucleotide_change, "A510V")}
-          ${renderAmrEditorField(ruleId, "drug", "Drug *", row.drug, "ceftriaxone_or_cefotaxime")}
-          ${renderAmrEditorField(ruleId, "drug_class", "Drug class *", row.drug_class, "beta_lactam")}
-          ${renderAmrEditorField(ruleId, "association", "Interpretation *", row.association, "reduced_susceptibility")}
+          ${renderAmrEditorField(ruleId, "drug", "Drug *", row.drug, "ceftriaxone_or_cefotaxime", { listId: listIds.drug })}
+          ${renderAmrEditorField(ruleId, "drug_class", "Drug class *", row.drug_class, "beta_lactam", { listId: listIds.drugClass })}
+          ${renderAmrEditorField(ruleId, "association", "Interpretation *", row.association, "reduced_susceptibility", { listId: listIds.interpretation })}
           <label>
             <span>Evidence level *</span>
             <select class="knowledge-rule-input" data-amr-rule-id="${escapeAttr(ruleId)}" data-amr-field="evidence_strength">
@@ -6076,6 +6691,10 @@ function EditSiteModal(row) {
           <button class="resistance-button resistance-button-secondary" type="button" data-amr-rule-close>取消</button>
           <button class="resistance-button resistance-button-primary" type="button" data-amr-rule-save ${state.currentUser?.role === "admin" ? "" : "disabled"}>保存并更新版本</button>
         </div>
+        ${renderDatalist(listIds.gene, suggestions.gene)}
+        ${renderDatalist(listIds.drug, suggestions.drug)}
+        ${renderDatalist(listIds.drugClass, suggestions.drugClass)}
+        ${renderDatalist(listIds.interpretation, suggestions.interpretation)}
       </form>
     </div>
   `;
@@ -6514,11 +7133,12 @@ function renderAmrRuleEditor(row) {
   `;
 }
 
-function renderAmrEditorField(ruleId, field, label, value, placeholder) {
+function renderAmrEditorField(ruleId, field, label, value, placeholder, options = {}) {
+  const listAttr = options.listId ? ` list="${escapeAttr(options.listId)}"` : "";
   return `
     <label>
       <span>${escapeHtml(label)}</span>
-      <input class="knowledge-rule-input" data-amr-rule-id="${escapeAttr(ruleId)}" data-amr-field="${escapeAttr(field)}" value="${escapeAttr(value || "")}" placeholder="${escapeAttr(placeholder || "")}">
+      <input class="knowledge-rule-input" data-amr-rule-id="${escapeAttr(ruleId)}" data-amr-field="${escapeAttr(field)}" value="${escapeAttr(value || "")}" placeholder="${escapeAttr(placeholder || "")}"${listAttr}>
     </label>
   `;
 }
@@ -6547,6 +7167,7 @@ function cloneAmrSiteRows(rows) {
 
 function normalizeAmrSiteRow(row, index, amr) {
   const sourceInfo = parseSourceInfo(row.source || row.sourceUrl || "", row);
+  const sourceSearchText = (sourceInfo.sources || [sourceInfo]).flatMap((item) => [item.type, item.id, item.url]).join(" ");
   const updatedAt = row.updated_at || row.updatedAt || amr?.updated_at || "";
   const mutation = row.mutation || [row.protein_change, row.nucleotide_change].filter(Boolean).join(" / ") || "";
   const evidence = normalizeEvidence(row.evidence_strength || row.evidence || "");
@@ -6581,9 +7202,7 @@ function normalizeAmrSiteRow(row, index, amr) {
       association,
       displayInterpretation(association),
       evidence,
-      sourceInfo.type,
-      sourceInfo.id,
-      sourceInfo.url,
+      sourceSearchText,
       row.notes,
     ].join(" ").toLowerCase(),
   };
@@ -6599,6 +7218,23 @@ function buildAmrFilterOptions(rows) {
   };
 }
 
+function buildAmrEditorSuggestions(rows) {
+  const values = (field, fallback = []) => unique([
+    ...fallback,
+    ...(Array.isArray(rows) ? rows : []).map((row) => String(row?.[field] || "").trim()),
+  ].filter(Boolean)).sort((a, b) => String(a).localeCompare(String(b), "zh-CN", { numeric: true }));
+  return {
+    gene: values("gene"),
+    drug: values("drug"),
+    drugClass: values("drug_class"),
+    interpretation: values("association", ["resistance", "resistant", "reduced_susceptibility", "susceptible", "unknown"]),
+  };
+}
+
+function renderDatalist(id, values) {
+  return `<datalist id="${escapeAttr(id)}">${(values || []).map((value) => `<option value="${escapeAttr(value)}"></option>`).join("")}</datalist>`;
+}
+
 function filterAmrSiteRows(rows) {
   const query = String(state.amrKnowledgeSearch || "").trim().toLowerCase();
   return rows.filter((item) => {
@@ -6609,7 +7245,7 @@ function filterAmrSiteRows(rows) {
     if (filters.drugClass && item.drug_class !== filters.drugClass) return false;
     if (filters.evidence && item.evidence !== filters.evidence) return false;
     if (filters.interpretation && item.association !== filters.interpretation) return false;
-    if (filters.sourceType && item.sourceInfo.type !== filters.sourceType) return false;
+    if (filters.sourceType && !(item.sourceInfo.sources || [item.sourceInfo]).some((source) => source.type === filters.sourceType)) return false;
     return true;
   });
 }
@@ -6669,19 +7305,92 @@ function normalizeEvidence(value) {
   return "moderate";
 }
 
+function extractPmid(value) {
+  const text = String(value || "").trim();
+  const match = text.match(/pubmed\.ncbi\.nlm\.nih\.gov\/(\d+)/i)
+    || text.match(/\bPMID\s*[:：]?\s*(\d+)\b/i)
+    || text.match(/^\s*(\d{5,})\s*$/);
+  return match?.[1] || "";
+}
+
+function splitSourceEntries(sourceText) {
+  return String(sourceText || "")
+    .split(/[;\n]+/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function canonicalSourceUrl(type, id, sourceText) {
+  const text = String(sourceText || "").trim();
+  if (/^https?:\/\/[^\s;]+$/i.test(text)) return text;
+  const normalizedType = String(type || "").trim().toLowerCase();
+  const pmid = extractPmid(id) || extractPmid(text);
+  if (pmid || normalizedType === "pubmed") {
+    return pmid ? `https://pubmed.ncbi.nlm.nih.gov/${pmid}/` : "";
+  }
+  const pmc = String(id || text || "").match(/PMC\d+/i)?.[0];
+  if (pmc || normalizedType === "pmc") {
+    return pmc ? `https://pmc.ncbi.nlm.nih.gov/articles/${pmc.toUpperCase()}/` : "";
+  }
+  const doi = String(id || text || "").match(/10\.\d{4,9}\/[^\s;)]+/i)?.[0];
+  if (doi || normalizedType === "doi") {
+    return doi ? `https://doi.org/${doi}` : "";
+  }
+  return "";
+}
+
+function displaySourceId(type, id, sourceText) {
+  const normalizedType = String(type || "").trim().toLowerCase();
+  const pmid = extractPmid(id) || extractPmid(sourceText);
+  if (pmid && normalizedType === "pubmed") return `PMID ${pmid}`;
+  if (pmid && !normalizedType) return `PMID ${pmid}`;
+  const pmc = String(id || sourceText || "").match(/PMC\d+/i)?.[0];
+  if (pmc && normalizedType === "pmc") return pmc.toUpperCase();
+  const doi = String(id || sourceText || "").match(/10\.\d{4,9}\/[^\s;)]+/i)?.[0];
+  if (doi && normalizedType === "doi") return doi;
+  return String(id || "").trim();
+}
+
 function parseSourceInfo(source, row = {}) {
   const text = String(source || row.sourceUrl || "").trim();
   const explicitType = row.source_type || row.sourceType || "";
   const explicitId = row.source_id || row.sourceId || "";
+  const entries = splitSourceEntries(text);
+  if (!explicitType && !explicitId && entries.length > 1) {
+    const sources = entries.map((entry) => parseSourceInfo(entry)).filter((entry) => entry.type || entry.id || entry.url);
+    const primary = sources[0] || { type: "Internal", id: "", url: "" };
+    return {
+      ...primary,
+      sources,
+      id: sources.map((entry) => entry.id).filter(Boolean).join(" / ") || primary.id || "",
+      type: sources.map((entry) => entry.type).filter(Boolean).join(" / ") || primary.type || "Internal",
+      url: primary.url || "",
+    };
+  }
   const doiMatch = text.match(/10\.\d{4,9}\/[^\s;)]+/i);
   const pmcMatch = text.match(/PMC\d+/i);
-  const pubmedMatch = text.match(/pubmed\.ncbi\.nlm\.nih\.gov\/(\d+)/i) || text.match(/\bPMID[:\s]*(\d+)\b/i);
-  if (explicitType || explicitId) return { type: explicitType || inferSourceType(text), id: explicitId || doiMatch?.[0] || pmcMatch?.[0] || pubmedMatch?.[1] || "", url: text };
-  if (pubmedMatch) return { type: "PubMed", id: `PMID ${pubmedMatch[1]}`, url: text };
-  if (pmcMatch || /pmc\.ncbi\.nlm\.nih\.gov/i.test(text)) return { type: "PMC", id: pmcMatch?.[0]?.toUpperCase() || "PMC article", url: text };
-  if (doiMatch || /doi\.org/i.test(text)) return { type: "DOI", id: doiMatch?.[0] || text.replace(/^https?:\/\/(dx\.)?doi\.org\//i, ""), url: text };
+  const pubmedId = extractPmid(text);
+  if (explicitType || explicitId) {
+    const type = explicitType || (extractPmid(explicitId) ? "PubMed" : inferSourceType(text || explicitId));
+    const id = displaySourceId(type, explicitId || doiMatch?.[0] || pmcMatch?.[0] || pubmedId || "", text);
+    const info = { type, id, url: canonicalSourceUrl(type, id, text) };
+    return { ...info, sources: [info] };
+  }
+  if (pubmedId) {
+    const info = { type: "PubMed", id: `PMID ${pubmedId}`, url: canonicalSourceUrl("PubMed", pubmedId, text) };
+    return { ...info, sources: [info] };
+  }
+  if (pmcMatch || /pmc\.ncbi\.nlm\.nih\.gov/i.test(text)) {
+    const info = { type: "PMC", id: pmcMatch?.[0]?.toUpperCase() || "PMC article", url: canonicalSourceUrl("PMC", pmcMatch?.[0] || "", text) };
+    return { ...info, sources: [info] };
+  }
+  if (doiMatch || /doi\.org/i.test(text)) {
+    const info = { type: "DOI", id: doiMatch?.[0] || text.replace(/^https?:\/\/(dx\.)?doi\.org\//i, ""), url: canonicalSourceUrl("DOI", doiMatch?.[0] || text, text) };
+    return { ...info, sources: [info] };
+  }
   if (/guideline|指南/i.test(text)) return { type: "Guideline", id: "", url: text.startsWith("http") ? text : "" };
-  return { type: text ? inferSourceType(text) : "Internal", id: text && !text.startsWith("http") ? truncateText(text, 26) : "", url: text.startsWith("http") ? text : "" };
+  const info = { type: text ? inferSourceType(text) : "Internal", id: text && !text.startsWith("http") ? truncateText(text, 26) : "", url: text.startsWith("http") ? text : "" };
+  return { ...info, sources: [info] };
 }
 
 function inferSourceType(value) {
@@ -6963,9 +7672,11 @@ function normalizeAmrImportRow(raw, index) {
   };
   if (!row.rule_id) row.rule_id = buildAmrImportRuleId(row, index);
   if (row.source_id && !row.source) {
-    if (/^10\./.test(row.source_id)) row.source = `https://doi.org/${row.source_id}`;
-    else if (/^PMC/i.test(row.source_id)) row.source = `https://pmc.ncbi.nlm.nih.gov/articles/${row.source_id.replace(/^PMC/i, "PMC")}/`;
-    else if (/^\d+$/.test(row.source_id)) row.source = `https://pubmed.ncbi.nlm.nih.gov/${row.source_id}/`;
+    const sourceId = String(row.source_id || "").trim();
+    const pmid = extractPmid(sourceId);
+    if (/^10\./.test(sourceId)) row.source = `https://doi.org/${sourceId}`;
+    else if (/^PMC/i.test(sourceId)) row.source = `https://pmc.ncbi.nlm.nih.gov/articles/${sourceId.replace(/^PMC/i, "PMC")}/`;
+    else if (pmid) row.source = `https://pubmed.ncbi.nlm.nih.gov/${pmid}/`;
   }
   return row;
 }
@@ -7242,23 +7953,83 @@ function renderSubmissions() {
 }
 
 function renderGovernanceBoard(includeReleases) {
+  const actionCounts = countBy(state.logs, (item) => item.action || "unknown");
+  const pendingCount = state.submissions.filter((item) => !["approved", "rejected"].includes(item.status)).length;
+  const latestRelease = state.releases[0];
+  const latestReleaseLabel = latestRelease?.version_label || "尚未发布";
+  const latestReleaseTime = latestRelease?.created_at ? formatDateTime(latestRelease.created_at) : "";
+  const focusTitle = pendingCount ? `${pendingCount} 条申请等待审核` : "审核队列已清空";
+  const focusBody = pendingCount
+    ? "先处理个人库提交，再发布主库版本，避免把未审核样本混入正式快照。"
+    : state.releases.length
+      ? `当前主库最新版本为 ${latestReleaseLabel}${latestReleaseTime ? `，发布时间 ${latestReleaseTime}` : ""}。`
+      : "确认主库样本后，可以发布首个命名版本。";
   return `
-    <div class="database-review-board">
-      <div class="database-review-board-head">
-        <div><h3>提交审核</h3><p>个人数据库样本进入主库前需要审核。</p></div>
+    <div class="database-governance-summary">
+      <article class="${pendingCount ? "is-warning" : "is-calm"}">
+        <span>待审核</span>
+        <strong>${escapeHtml(String(pendingCount))}</strong>
+        <small>${pendingCount ? "需要管理员处理" : "当前无待办"}</small>
+      </article>
+      <article>
+        <span>主库版本</span>
+        <strong>${escapeHtml(String(state.releases.length))}</strong>
+        <small>${latestRelease?.version_label ? `最新 ${escapeHtml(latestRelease.version_label)}` : "暂无发布"}</small>
+      </article>
+      <article>
+        <span>发布记录</span>
+        <strong>${escapeHtml(String(actionCounts.release || 0))}</strong>
+        <small>含命名快照</small>
+      </article>
+      <article>
+        <span>回退</span>
+        <strong>${escapeHtml(String(actionCounts.rollback || 0))}</strong>
+        <small>影响可追踪</small>
+      </article>
+    </div>
+    <div class="database-governance-brief ${pendingCount ? "needs-review" : "is-clear"}">
+      <div>
+        <span>当前重点</span>
+        <strong>${escapeHtml(focusTitle)}</strong>
+        <p>${escapeHtml(focusBody)}</p>
       </div>
-      <div class="database-review-list">
-        ${state.submissions.length ? state.submissions.map(renderSubmissionCard).join("") : `<article class="database-review-card"><p>暂无审核申请。</p></article>`}
+      <div class="database-governance-flow" aria-label="治理流程">
+        <span>个人库提交</span>
+        <span>审核入库</span>
+        <span>发布快照</span>
       </div>
     </div>
-    ${includeReleases ? `
-      <div class="database-review-board">
-        <div class="database-review-board-head"><div><h3>主库版本</h3><p>最近发布的主数据库快照。</p></div></div>
+    <div class="database-governance-grid">
+      <div class="database-review-board database-review-board-primary">
+        <div class="database-review-board-head">
+          <div>
+            <span class="database-board-kicker">审核队列</span>
+            <h3>提交审核</h3>
+            <p>个人数据库样本进入主库前需要审核。</p>
+          </div>
+          <strong class="database-board-count">${escapeHtml(String(pendingCount))}</strong>
+        </div>
         <div class="database-review-list">
-          ${state.releases.length ? state.releases.map(renderReleaseCard).join("") : `<article class="database-review-card"><p>暂无发布版本。</p></article>`}
+          ${state.submissions.length ? state.submissions.map(renderSubmissionCard).join("") : `<article class="database-review-card database-empty-card"><p>暂无审核申请。</p></article>`}
         </div>
       </div>
-      <div class="database-review-board">
+      ${includeReleases ? `
+        <div class="database-review-board database-release-board">
+          <div class="database-review-board-head">
+            <div>
+              <span class="database-board-kicker">版本快照</span>
+              <h3>主库版本</h3>
+              <p>最近发布的主数据库快照。</p>
+            </div>
+          </div>
+          <div class="database-review-list">
+            ${state.releases.length ? state.releases.map((item, index) => renderReleaseCard(item, index)).join("") : `<article class="database-review-card database-empty-card"><p>暂无发布版本。</p></article>`}
+          </div>
+        </div>
+      ` : ""}
+    </div>
+    ${includeReleases ? `
+      <div class="database-review-board database-timeline-board">
         ${renderVersionTimeline()}
       </div>
     ` : ""}
@@ -7284,7 +8055,10 @@ function renderReleaseCard(item, index = 0) {
   const sampleCount = Number(item.snapshot_count || 0);
   return `
     <article class="database-review-card database-version-card ${index === 0 ? "is-latest" : ""}">
-      <strong>${escapeHtml(item.version_label || "-")}</strong>
+      <div class="database-version-title">
+        <strong>${escapeHtml(item.version_label || "-")}</strong>
+        ${index === 0 ? `<span class="database-version-latest">最新</span>` : ""}
+      </div>
       <p>${escapeHtml(item.summary || "")}</p>
       <div class="database-version-meta">${escapeHtml([item.operator, item.created_at ? formatDateTime(item.created_at) : "", storageLabel, `${sampleCount} 条`].filter(Boolean).join(" · "))}</div>
       <div class="database-review-actions">

@@ -5,6 +5,9 @@ import io
 import json
 import os
 import re
+import shutil
+import subprocess
+import tempfile
 import threading
 import uuid
 from pathlib import Path
@@ -15,7 +18,14 @@ from flask import Flask, Response, jsonify, redirect, render_template, request, 
 
 from .phylo_tree import build_phylogenetic_tree
 from .pubmlst_knowledge import DEFAULT_ROOT as PUBMLST_DEFAULT_ROOT
-from .pubmlst_knowledge import PubmlstOperationCancelled, build_pubmlst_overview, preview_pubmlst_updates, update_pubmlst_alleles
+from .pubmlst_knowledge import (
+    PubmlstOperationCancelled,
+    build_pubmlst_overview,
+    preview_pubmlst_updates,
+    restore_pubmlst_version,
+    snapshot_pubmlst_version,
+    update_pubmlst_alleles,
+)
 from .sample_library_manager import (
     FIXED_SUSPECTED_SYNDROME,
     MENINGITIDIS_PATHOGEN_TYPE,
@@ -43,6 +53,7 @@ AMR_SITE_COLUMNS = [
 LOCUS_EVIDENCE_STRONG_THRESHOLD = 95.0
 LOCUS_EVIDENCE_MODERATE_THRESHOLD = 90.0
 MLST_CORE_LOCI = ("abcZ", "adk", "aroE", "fumC", "gdh", "pdhC", "pgm")
+GENE_NEIGHBORHOOD_LINK_MIN_IDENTITY = 80.0
 
 
 class ValidationError(Exception):
@@ -95,6 +106,23 @@ def create_app() -> Flask:
             return redirect(url_for("index"))
         return render_template("login.html")
 
+    @app.get("/api/login/profile")
+    def login_profile():
+        username = str(request.args.get("username") or "").strip()
+        if not username:
+            return jsonify({"found": False})
+        try:
+            user = store.get_user(username)
+        except KeyError:
+            return jsonify({"found": False})
+        return jsonify({
+            "found": True,
+            "username": user.get("username") or username,
+            "display_name": user.get("display_name") or "",
+            "role": app_role(user.get("role")),
+            "group_name": user.get("group_name") or "",
+        })
+
     @app.get("/")
     def index():
         if not session.get("authenticated"):
@@ -107,8 +135,6 @@ def create_app() -> Flask:
         payload = request.get_json(force=True)
         username = str(payload.get("username") or "").strip()
         password = str(payload.get("password") or "").strip()
-        role = str(payload.get("role") or "user").strip() or "user"
-        group_name = str(payload.get("group_name") or "闵中心医院").strip()
         configured_password = os.environ.get("SAMPLE_DB_PASSWORD")
         if not username:
             raise ValidationError("请输入用户 ID")
@@ -120,18 +146,16 @@ def create_app() -> Flask:
             session["authenticated"] = True
             session["username"] = stored_user["username"]
             session["role"] = app_role(stored_user.get("role"))
-            session["group_name"] = stored_user.get("group_name") or group_name or "闵中心医院"
+            session["group_name"] = stored_user.get("group_name") or "闵中心医院"
             session["display_name"] = stored_user.get("display_name") or ""
             return jsonify(current_user())
         if configured_password is not None and password != configured_password:
             raise ValidationError("用户 ID 或密码错误")
-        if role not in {"admin", "user"}:
-            raise ValidationError("角色只支持 admin 或 user")
         session.clear()
         session["authenticated"] = True
         session["username"] = username
-        session["role"] = role
-        session["group_name"] = group_name
+        session["role"] = "user"
+        session["group_name"] = "闵中心医院"
         session["display_name"] = ""
         return jsonify(current_user())
 
@@ -744,6 +768,13 @@ def create_app() -> Flask:
             return_url=url_for("index") + "#phylogeny-tab",
         )
 
+    @app.delete("/api/database/tree-runs/<tree_id>")
+    def delete_tree_run(tree_id: str):
+        ensure_session()
+        _result, run_dir = load_tree_result(tree_id)
+        shutil.rmtree(run_dir)
+        return jsonify({"status": "deleted", "tree_id": tree_id})
+
     @app.get("/public/<path:filename>")
     def public_asset(filename: str):
         ensure_session()
@@ -813,14 +844,27 @@ def create_app() -> Flask:
             flank_bp = int(payload.get("flank_bp") or 10000)
         except (TypeError, ValueError) as exc:
             raise ValidationError("邻域范围必须是数字") from exc
+        try:
+            blast_identity_threshold = float(payload.get("blast_identity_threshold") or GENE_NEIGHBORHOOD_LINK_MIN_IDENTITY)
+        except (TypeError, ValueError) as exc:
+            raise ValidationError("BLAST identity 阈值必须是数字") from exc
         flank_bp = max(1000, min(flank_bp, 100000))
+        blast_identity_threshold = max(50.0, min(100.0, blast_identity_threshold))
         if not sample_keys:
             raise ValidationError("请先选择至少一个样本")
         if not center_gene:
             raise ValidationError("请输入中心基因名称")
         records = [manager.get_visible(sample_key, **current_acl()) for sample_key in sample_keys]
         rows = [build_neighborhood_row(record, center_gene, flank_bp, store.project_root) for record in records]
-        return jsonify({"center_gene": center_gene, "flank_bp": flank_bp, "rows": rows})
+        blast_links = build_gene_neighborhood_blast_links(rows, blast_identity_threshold)
+        strip_neighborhood_gene_sequences(rows)
+        return jsonify({
+            "center_gene": center_gene,
+            "flank_bp": flank_bp,
+            "blast_identity_threshold": blast_identity_threshold,
+            "blast_links": blast_links,
+            "rows": rows,
+        })
 
     @app.post("/api/database/gene-neighborhood/genes")
     def gene_neighborhood_genes():
@@ -1072,10 +1116,42 @@ def create_app() -> Flask:
         payload = request.get_json(silent=True) or {}
         workers = int(payload.get("workers") or 6)
         try:
+            pre_version = snapshot_pubmlst_version(operator=current_user()["username"], reason="pre-update", note="PubMLST 更新前自动保护")
             result = update_pubmlst_alleles(workers=workers)
+            post_version = snapshot_pubmlst_version(operator=current_user()["username"], reason="update", note="PubMLST 更新完成后快照", update_state=result)
         except RuntimeError as exc:
             raise ValidationError(str(exc)) from exc
+        result["pre_update_version"] = pre_version
+        result["version"] = post_version
         return jsonify(result)
+
+    @app.post("/api/knowledge/pubmlst/versions")
+    def create_pubmlst_version():
+        ensure_admin_session()
+        payload = request.get_json(silent=True) or {}
+        result = snapshot_pubmlst_version(
+            operator=current_user()["username"],
+            reason="manual",
+            note=str(payload.get("note") or "手动保存 PubMLST 当前版本"),
+        )
+        overview = build_pubmlst_overview()
+        overview["amr_sites"] = build_amr_site_knowledge()
+        return jsonify({"status": "ok", "version": result, "knowledge": overview})
+
+    @app.post("/api/knowledge/pubmlst/versions/<path:version_id>/restore")
+    def restore_pubmlst_snapshot(version_id: str):
+        ensure_admin_session()
+        with pubmlst_jobs_lock:
+            active_jobs = [job for job in pubmlst_jobs.values() if job.get("status") in {"queued", "running", "cancelling"}]
+        if active_jobs:
+            raise ValidationError("PubMLST 更新任务正在运行，不能同时执行版本回退")
+        try:
+            result = restore_pubmlst_version(version_id=version_id, operator=current_user()["username"])
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+        overview = result.get("overview") or build_pubmlst_overview()
+        overview["amr_sites"] = build_amr_site_knowledge()
+        return jsonify({"status": "ok", "restore": result, "knowledge": overview})
 
     def copy_pubmlst_job(job_id: str) -> dict[str, Any]:
         with pubmlst_jobs_lock:
@@ -1153,11 +1229,15 @@ def create_app() -> Flask:
                 total=int(preview.get("locus_count") or 0),
                 message=f"发现 {preview.get('changed_count') or 0} 个 locus 有差异，开始同步 FASTA",
             )
+            pre_version = snapshot_pubmlst_version(operator="system", reason="pre-update", note=f"PubMLST 任务 {job_id} 更新前自动保护")
             result = update_pubmlst_alleles(
                 workers=workers,
                 progress_callback=lambda event: report_pubmlst_progress(job_id, event),
                 cancel_checker=lambda: pubmlst_job_control(job_id) == "cancel_requested",
             )
+            version = snapshot_pubmlst_version(operator="system", reason="update", note=f"PubMLST 任务 {job_id} 更新完成后快照", update_state=result)
+            result["pre_update_version"] = pre_version
+            result["version"] = version
             update_pubmlst_job(
                 job_id,
                 status="completed",
@@ -2005,6 +2085,12 @@ def build_neighborhood_row(record: dict[str, Any], center_gene: str, flank_bp: i
     if not gff_path:
         return {"sample_key": record.get("sample_key") or sample_name, "sample_name": sample_name, "status": "missing_annotation", "message": "未找到 CDS/GFF 注释文件", "genes": []}
     genes = parse_cds_gff(gff_path)
+    sequences = load_neighborhood_gene_sequences(gff_path)
+    if sequences:
+        for gene in genes:
+            sequence = sequences.get(str(gene.get("id") or "")) or sequences.get(str(gene.get("locus_tag") or "")) or sequences.get(str(gene.get("gene") or ""))
+            if sequence:
+                gene["sequence"] = sequence
     center = find_center_gene(genes, center_gene)
     if not center:
         return {"sample_key": record.get("sample_key") or sample_name, "sample_name": sample_name, "status": "missing_center", "message": f"未找到中心基因 {center_gene}", "annotation_path": str(gff_path), "genes": []}
@@ -2027,6 +2113,230 @@ def build_neighborhood_row(record: dict[str, Any], center_gene: str, flank_bp: i
         "center_end": center["end"],
         "genes": window_genes,
     }
+
+
+def build_gene_neighborhood_blast_links(rows: list[dict[str, Any]], identity_threshold: float) -> list[dict[str, Any]]:
+    links: list[dict[str, Any]] = []
+    ok_rows = [row for row in rows if row.get("status") == "ok" and row.get("genes")]
+    for index in range(len(ok_rows) - 1):
+        upper = ok_rows[index]
+        lower = ok_rows[index + 1]
+        query_genes = blast_candidate_genes(upper)
+        subject_genes = blast_candidate_genes(lower)
+        if not query_genes or not subject_genes:
+            continue
+        links.extend(run_gene_neighborhood_blast_pair(upper, lower, query_genes, subject_genes, identity_threshold))
+    return links
+
+
+def blast_candidate_genes(row: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        gene for gene in row.get("genes") or []
+        if gene.get("sequence") and not is_generic_gene_product(str(gene.get("product") or ""))
+    ]
+
+
+def run_gene_neighborhood_blast_pair(
+    upper_row: dict[str, Any],
+    lower_row: dict[str, Any],
+    query_genes: list[dict[str, Any]],
+    subject_genes: list[dict[str, Any]],
+    identity_threshold: float,
+) -> list[dict[str, Any]]:
+    blastn = shutil.which("blastn") or "/opt/homebrew/Caskroom/mambaforge/base/envs/nm_fasta_pipeline/bin/blastn"
+    if Path(blastn).is_file() or shutil.which(blastn):
+        try:
+            return run_gene_neighborhood_blastn(upper_row, lower_row, query_genes, subject_genes, blastn, identity_threshold)
+        except Exception:
+            return run_gene_neighborhood_local_identity(upper_row, lower_row, query_genes, subject_genes, identity_threshold)
+    return run_gene_neighborhood_local_identity(upper_row, lower_row, query_genes, subject_genes, identity_threshold)
+
+
+def run_gene_neighborhood_blastn(
+    upper_row: dict[str, Any],
+    lower_row: dict[str, Any],
+    query_genes: list[dict[str, Any]],
+    subject_genes: list[dict[str, Any]],
+    blastn: str,
+    identity_threshold: float,
+) -> list[dict[str, Any]]:
+    with tempfile.TemporaryDirectory(prefix="gene_neighborhood_blast_") as temp_dir:
+        temp_path = Path(temp_dir)
+        query_path = temp_path / "query.fasta"
+        subject_path = temp_path / "subject.fasta"
+        write_gene_fasta(query_path, query_genes)
+        write_gene_fasta(subject_path, subject_genes)
+        completed = subprocess.run(
+            [
+                blastn,
+                "-query", str(query_path),
+                "-subject", str(subject_path),
+                "-outfmt", "6 qseqid sseqid pident length qlen slen evalue bitscore",
+                "-dust", "no",
+                "-perc_identity", str(identity_threshold),
+                "-max_target_seqs", "5",
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        if completed.returncode != 0:
+            raise RuntimeError((completed.stderr or completed.stdout or "blastn failed").strip())
+        query_by_id = {gene_blast_id(gene): gene for gene in query_genes}
+        subject_by_id = {gene_blast_id(gene): gene for gene in subject_genes}
+        best: dict[tuple[str, str], dict[str, Any]] = {}
+        for line in completed.stdout.splitlines():
+            parts = line.split("\t")
+            if len(parts) < 8:
+                continue
+            query_id, subject_id = parts[0], parts[1]
+            query_gene = query_by_id.get(query_id)
+            subject_gene = subject_by_id.get(subject_id)
+            if not query_gene or not subject_gene:
+                continue
+            if gene_product_key(query_gene) != gene_product_key(subject_gene):
+                continue
+            pident = safe_float(parts[2])
+            align_len = safe_float(parts[3])
+            query_len = safe_float(parts[4])
+            subject_len = safe_float(parts[5])
+            bitscore = safe_float(parts[7])
+            coverage = align_len / max(1.0, min(query_len or 0, subject_len or 0))
+            if pident < identity_threshold or coverage < 0.5:
+                continue
+            key = (query_id, subject_id)
+            current = best.get(key)
+            score = (pident, coverage, bitscore)
+            if not current or score > current["score"]:
+                best[key] = {
+                    "score": score,
+                    "link": make_gene_neighborhood_blast_link(upper_row, lower_row, query_gene, subject_gene, pident, coverage, "blastn"),
+                }
+        return [item["link"] for item in best.values()]
+
+
+def run_gene_neighborhood_local_identity(
+    upper_row: dict[str, Any],
+    lower_row: dict[str, Any],
+    query_genes: list[dict[str, Any]],
+    subject_genes: list[dict[str, Any]],
+    identity_threshold: float,
+) -> list[dict[str, Any]]:
+    links: list[dict[str, Any]] = []
+    subjects_by_product: dict[str, list[dict[str, Any]]] = {}
+    for gene in subject_genes:
+        subjects_by_product.setdefault(gene_product_key(gene), []).append(gene)
+    for query_gene in query_genes:
+        for subject_gene in subjects_by_product.get(gene_product_key(query_gene), []):
+            identity = simple_sequence_identity(str(query_gene.get("sequence") or ""), str(subject_gene.get("sequence") or ""))
+            if identity >= identity_threshold:
+                links.append(make_gene_neighborhood_blast_link(upper_row, lower_row, query_gene, subject_gene, identity, 1.0, "local_identity"))
+    return links
+
+
+def make_gene_neighborhood_blast_link(
+    upper_row: dict[str, Any],
+    lower_row: dict[str, Any],
+    query_gene: dict[str, Any],
+    subject_gene: dict[str, Any],
+    identity: float,
+    coverage: float,
+    method: str,
+) -> dict[str, Any]:
+    return {
+        "source_sample": upper_row.get("sample_name") or upper_row.get("sample_key") or "",
+        "target_sample": lower_row.get("sample_name") or lower_row.get("sample_key") or "",
+        "source_gene": gene_identifier(query_gene),
+        "target_gene": gene_identifier(subject_gene),
+        "source_product": query_gene.get("product") or "",
+        "target_product": subject_gene.get("product") or "",
+        "identity": round(float(identity), 3),
+        "coverage": round(float(coverage), 3),
+        "method": method,
+    }
+
+
+def strip_neighborhood_gene_sequences(rows: list[dict[str, Any]]) -> None:
+    for row in rows:
+        for gene in row.get("genes") or []:
+            gene.pop("sequence", None)
+
+
+def load_neighborhood_gene_sequences(gff_path: Path) -> dict[str, str]:
+    candidates = [
+        gff_path.with_suffix(".fasta"),
+        gff_path.with_name(gff_path.name.replace(".CDS.gff", ".gene.fasta")),
+        gff_path.with_name(gff_path.name.replace(".gene.gff", ".gene.fasta")),
+        gff_path.parent / f"{gff_path.stem}.ffn",
+    ]
+    candidates.extend(gff_path.parent.glob("*_prokka/*.ffn"))
+    for path in candidates:
+        if path.is_file():
+            sequences = read_fasta_sequences(path)
+            if sequences:
+                return sequences
+    return {}
+
+
+def read_fasta_sequences(path: Path) -> dict[str, str]:
+    sequences: dict[str, str] = {}
+    current_id = ""
+    chunks: list[str] = []
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith(">"):
+            if current_id and chunks:
+                sequences[current_id] = "".join(chunks).upper()
+            current_id = line[1:].split()[0].strip()
+            chunks = []
+        else:
+            chunks.append(re.sub(r"[^A-Za-z]", "", line))
+    if current_id and chunks:
+        sequences[current_id] = "".join(chunks).upper()
+    return sequences
+
+
+def write_gene_fasta(path: Path, genes: list[dict[str, Any]]) -> None:
+    lines: list[str] = []
+    for gene in genes:
+        sequence = str(gene.get("sequence") or "").strip().upper()
+        if not sequence:
+            continue
+        lines.append(f">{gene_blast_id(gene)}")
+        lines.extend(sequence[index:index + 80] for index in range(0, len(sequence), 80))
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def gene_blast_id(gene: dict[str, Any]) -> str:
+    return re.sub(r"[^A-Za-z0-9_.:-]+", "_", gene_identifier(gene)) or "gene"
+
+
+def gene_identifier(gene: dict[str, Any]) -> str:
+    return str(gene.get("id") or gene.get("locus_tag") or gene.get("gene") or gene.get("label") or "").strip()
+
+
+def gene_product_key(gene: dict[str, Any]) -> str:
+    return str(gene.get("product") or "").strip().lower()
+
+
+def safe_float(value: Any) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def simple_sequence_identity(query: str, subject: str) -> float:
+    if not query or not subject:
+        return 0.0
+    length = min(len(query), len(subject))
+    if length <= 0:
+        return 0.0
+    matches = sum(1 for index in range(length) if query[index] == subject[index])
+    return matches / length * 100.0
 
 
 def collect_neighborhood_gene_options(records: list[dict[str, Any]], project_root: Path) -> list[dict[str, Any]]:

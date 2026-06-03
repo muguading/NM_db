@@ -571,7 +571,7 @@ class PortalStore:
         if role not in {"admin", "group_admin", "user"}:
             raise ValueError("role must be admin, group_admin or user")
         now = utc_now_iso()
-        normalized_group = "" if role == "admin" else (group_name or "").strip()
+        normalized_group = (group_name or "").strip()
         normalized_modules = self._normalize_allowed_modules(allowed_modules, role=role, default_if_empty=["bacteria"])
         normalized_viruses = self._normalize_allowed_viruses(allowed_viruses, default_if_empty=DEFAULT_ALLOWED_VIRUSES)
         normalized_module_expirations = self._normalize_module_expirations(module_expirations, granted_modules=normalized_modules, role=role)
@@ -613,9 +613,7 @@ class PortalStore:
         if next_role not in {"admin", "group_admin", "user"}:
             raise ValueError("role must be admin, group_admin or user")
         next_group_name = group_name.strip() if group_name is not None else (current.get("group_name") or "")
-        if next_role == "admin":
-            next_group_name = ""
-        elif not next_group_name:
+        if next_role != "admin" and not next_group_name:
             raise ValueError("group_name is required for non-admin users")
         next_allowed_modules = self._normalize_allowed_modules(
             allowed_modules if allowed_modules is not None else current.get("allowed_modules"),
