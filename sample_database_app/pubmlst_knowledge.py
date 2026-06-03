@@ -23,6 +23,8 @@ BLAST_DB_DIR_NAME = "allele_dbs"
 UPDATE_CHECKPOINT_NAME = "update_checkpoint.json"
 VERSION_DIR_NAME = "versions"
 VERSION_FILES_DIR_NAME = "files"
+REGISTRY_NAME = "locus_version_registry.json"
+LOCUS_VERSION_DIR_NAME = "locus_versions"
 SNAPSHOT_ITEMS = ("alleles", "blast", "loci.json", "manifest.jsonl", "summary.json", "update_status.json", UPDATE_CHECKPOINT_NAME)
 
 
@@ -72,6 +74,29 @@ class PubmlstOperationCancelled(Exception):
 
 
 def list_pubmlst_versions(root: Path = DEFAULT_ROOT, *, limit: int = 20) -> list[dict[str, Any]]:
+    registry = _ensure_pubmlst_registry(root)
+    snapshots = registry.get("snapshots") if isinstance(registry.get("snapshots"), list) else []
+    if snapshots:
+        versions: list[dict[str, Any]] = []
+        version_by_fingerprint: dict[str, dict[str, Any]] = {}
+        for payload in sorted((item for item in snapshots if isinstance(item, dict)), key=lambda item: str(item.get("created_at") or ""), reverse=True):
+            fingerprint = _registry_snapshot_fingerprint(payload)
+            if fingerprint in version_by_fingerprint:
+                folded = _public_registry_snapshot_payload(payload)
+                folded.pop("folded_versions", None)
+                visible = version_by_fingerprint[fingerprint]
+                visible.setdefault("folded_versions", []).append(folded)
+                visible["folded_count"] = len(visible.get("folded_versions") or [])
+                continue
+            public_payload = _public_registry_snapshot_payload(payload)
+            public_payload["folded_versions"] = []
+            public_payload["folded_count"] = 0
+            version_by_fingerprint[fingerprint] = public_payload
+            versions.append(public_payload)
+            if len(versions) >= limit:
+                break
+        return versions
+
     version_root = root.resolve() / VERSION_DIR_NAME
     if not version_root.is_dir():
         return []
@@ -114,25 +139,18 @@ def snapshot_pubmlst_version(
     root.mkdir(parents=True, exist_ok=True)
     created_at = datetime.now(timezone.utc).isoformat()
     label = f"pubmlst-{reason}-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S-%f')}"
-    version_root = root / VERSION_DIR_NAME
-    version_root.mkdir(parents=True, exist_ok=True)
-    snapshot_dir = version_root / label
-    temp_dir = version_root / f".{label}.tmp"
-    if temp_dir.exists():
-        shutil.rmtree(temp_dir)
-    temp_dir.mkdir(parents=True)
-    previous_version = _latest_pubmlst_version_metadata(root)
-    previous_manifest = _pubmlst_version_manifest(root, previous_version) if previous_version else {}
-    current_manifest = _collect_pubmlst_manifest(root)
-    changed_paths = sorted(
-        rel_path
-        for rel_path, current_meta in current_manifest.items()
-        if previous_manifest.get(rel_path, {}).get("sha256") != current_meta.get("sha256")
+    registry = _ensure_pubmlst_registry(root)
+    current_state = _registry_active_state(registry)
+    previous_snapshot = _latest_registry_snapshot(registry)
+    previous_state = previous_snapshot.get("locus_states") if isinstance(previous_snapshot, dict) and isinstance(previous_snapshot.get("locus_states"), dict) else {}
+    changed_loci = sorted(
+        safe_name
+        for safe_name, version_key in current_state.items()
+        if str(previous_state.get(safe_name) or "") != str(version_key or "")
     )
-    deleted_paths = sorted(set(previous_manifest) - set(current_manifest))
-    if previous_version and not changed_paths and not deleted_paths:
-        shutil.rmtree(temp_dir, ignore_errors=True)
-        previous_public = _public_pubmlst_version_payload(previous_version)
+    deleted_loci = sorted(set(previous_state) - set(current_state))
+    if previous_snapshot and not changed_loci and not deleted_loci:
+        previous_public = _public_registry_snapshot_payload(previous_snapshot)
         previous_public.update(
             {
                 "status": "unchanged",
@@ -143,86 +161,50 @@ def snapshot_pubmlst_version(
             }
         )
         return previous_public
-    copied_items: list[str] = []
-    for rel_path in changed_paths:
-        source = root / rel_path
-        if not source.is_file():
-            continue
-        target = temp_dir / VERSION_FILES_DIR_NAME / rel_path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, target)
-        copied_items.append(rel_path)
-    overview = build_pubmlst_overview(root)
+    active_records = _registry_active_records(registry)
     payload = {
         "version_id": label,
         "version_label": label,
-        "storage_mode": "delta",
-        "schema_version": 1,
-        "base_version_id": str((previous_version or {}).get("version_id") or ""),
+        "storage_mode": "locus_registry",
+        "schema_version": 2,
+        "base_version_id": str((previous_snapshot or {}).get("version_id") or ""),
         "reason": reason,
         "note": note,
         "operator": operator,
         "created_at": created_at,
         "source_database": "pubmlst_neisseria_seqdef",
         "root": str(root),
-        "snapshot_dir": str(snapshot_dir),
-        "copied_items": copied_items,
-        "deleted_items": deleted_paths,
-        "manifest": current_manifest,
-        "changed_file_count": len(copied_items),
-        "deleted_file_count": len(deleted_paths),
-        "locus_count": int(overview.get("locus_count") or 0),
-        "total_alleles": int(overview.get("total_alleles") or 0),
-        "fasta_file_count": int(overview.get("fasta_file_count") or 0),
-        "last_downloaded_at": overview.get("last_downloaded_at") or "",
-        "update_summary": update_state or overview.get("last_update") or {},
+        "registry_path": str(root / REGISTRY_NAME),
+        "locus_states": current_state,
+        "changed_loci": changed_loci,
+        "deleted_loci": deleted_loci,
+        "changed_file_count": len(changed_loci),
+        "deleted_file_count": len(deleted_loci),
+        "locus_count": len(active_records),
+        "total_alleles": sum(int(item.get("allele_count") or 0) for item in active_records),
+        "fasta_file_count": sum(1 for item in active_records if item.get("fasta_path")),
+        "last_downloaded_at": max([str(item.get("downloaded_at") or "") for item in active_records if item.get("downloaded_at")], default=""),
+        "update_summary": update_state or _read_json(root / "update_status.json"),
     }
-    (temp_dir / "version.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    if snapshot_dir.exists():
-        shutil.rmtree(snapshot_dir)
-    temp_dir.rename(snapshot_dir)
-    payload["snapshot_dir"] = str(snapshot_dir)
-    (snapshot_dir / "version.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    return _public_pubmlst_version_payload(payload)
+    registry.setdefault("snapshots", []).append(payload)
+    registry["updated_at"] = created_at
+    _write_pubmlst_registry(root, registry)
+    return _public_registry_snapshot_payload(payload)
 
 
 def restore_pubmlst_version(root: Path = DEFAULT_ROOT, *, version_id: str, operator: str = "") -> dict[str, Any]:
     root = root.resolve()
-    safe_id = str(version_id or "").strip()
-    if not safe_id or "/" in safe_id or "\\" in safe_id or safe_id.startswith("."):
-        raise ValueError("PubMLST 版本 ID 不合法")
-    version_root = root / VERSION_DIR_NAME
-    snapshot_dir = (version_root / safe_id).resolve()
-    if version_root.resolve() not in snapshot_dir.parents or not snapshot_dir.is_dir():
-        raise FileNotFoundError(f"PubMLST 版本不存在: {safe_id}")
-    metadata = _read_json(snapshot_dir / "version.json")
+    safe_id = _safe_pubmlst_version_id(version_id)
+    registry = _ensure_pubmlst_registry(root)
+    metadata = _registry_snapshot_by_id(registry, safe_id)
+    if not metadata:
+        return _restore_legacy_pubmlst_version(root, version_id=safe_id, operator=operator)
     snapshot_pubmlst_version(root, operator=operator, reason="pre-rollback", note=f"回退到 {safe_id} 前自动保护")
-    materialized_dir = version_root / f".{safe_id}.restore.tmp"
-    if materialized_dir.exists():
-        shutil.rmtree(materialized_dir)
-    materialized_dir.mkdir(parents=True)
-    try:
-        _materialize_pubmlst_version(root, safe_id, materialized_dir)
-    except Exception:
-        shutil.rmtree(materialized_dir, ignore_errors=True)
-        raise
-    for name in SNAPSHOT_ITEMS:
-        target = root / name
-        if target.is_dir():
-            shutil.rmtree(target)
-        elif target.exists():
-            target.unlink()
-    for name in SNAPSHOT_ITEMS:
-        source = materialized_dir / name
-        target = root / name
-        if not source.exists():
-            continue
-        if source.is_dir():
-            shutil.copytree(source, target)
-        else:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, target)
-    shutil.rmtree(materialized_dir, ignore_errors=True)
+    _activate_registry_snapshot(registry, metadata)
+    restored_at = datetime.now(timezone.utc).isoformat()
+    registry["updated_at"] = restored_at
+    _write_pubmlst_registry(root, registry)
+    _materialize_active_registry(root, registry)
     restored_at = datetime.now(timezone.utc).isoformat()
     restore_marker = {
         "status": "restored",
@@ -234,7 +216,7 @@ def restore_pubmlst_version(root: Path = DEFAULT_ROOT, *, version_id: str, opera
     (root / "update_status.json").write_text(json.dumps({**(_read_json(root / "update_status.json") or {}), **restore_marker}, ensure_ascii=False, indent=2), encoding="utf-8")
     return {
         "status": "ok",
-        "restored_version": _public_pubmlst_version_payload(metadata) if metadata else {"version_id": safe_id, "version_label": safe_id},
+        "restored_version": _public_registry_snapshot_payload(metadata),
         "restored_at": restored_at,
         "overview": build_pubmlst_overview(root),
     }
@@ -243,6 +225,20 @@ def restore_pubmlst_version(root: Path = DEFAULT_ROOT, *, version_id: str, opera
 def delete_pubmlst_version(root: Path = DEFAULT_ROOT, *, version_id: str, operator: str = "") -> dict[str, Any]:
     root = root.resolve()
     safe_id = _safe_pubmlst_version_id(version_id)
+    registry = _ensure_pubmlst_registry(root)
+    snapshots = registry.get("snapshots") if isinstance(registry.get("snapshots"), list) else []
+    if any(str(item.get("version_id") or "") == safe_id for item in snapshots if isinstance(item, dict)):
+        registry["snapshots"] = [item for item in snapshots if not (isinstance(item, dict) and str(item.get("version_id") or "") == safe_id)]
+        registry["updated_at"] = datetime.now(timezone.utc).isoformat()
+        _write_pubmlst_registry(root, registry)
+        return {
+            "status": "deleted",
+            "deleted_version_id": safe_id,
+            "operator": operator,
+            "storage_mode": "locus_registry",
+            "rebased_dependents": [],
+        }
+
     version_root = root / VERSION_DIR_NAME
     snapshot_dir = (version_root / safe_id).resolve()
     if version_root.resolve() not in snapshot_dir.parents or not snapshot_dir.is_dir():
@@ -280,6 +276,263 @@ def _safe_pubmlst_version_id(version_id: str) -> str:
     if not safe_id or "/" in safe_id or "\\" in safe_id or safe_id.startswith("."):
         raise ValueError("PubMLST 版本 ID 不合法")
     return safe_id
+
+
+def _ensure_pubmlst_registry(root: Path) -> dict[str, Any]:
+    root = root.resolve()
+    registry = _read_json(root / REGISTRY_NAME)
+    if registry.get("schema_version") == 2 and isinstance(registry.get("loci"), dict):
+        return registry
+    created_at = datetime.now(timezone.utc).isoformat()
+    registry = {
+        "schema_version": 2,
+        "storage_mode": "locus_registry",
+        "source_database": "pubmlst_neisseria_seqdef",
+        "created_at": created_at,
+        "updated_at": created_at,
+        "loci": {},
+        "snapshots": [],
+    }
+    for meta in _load_locus_meta_files(root):
+        _upsert_registry_locus_version(registry, root, meta, created_at=created_at)
+    _write_pubmlst_registry(root, registry)
+    return registry
+
+
+def _rebuild_pubmlst_registry_from_active_files(root: Path) -> dict[str, Any]:
+    previous = _read_json(root / REGISTRY_NAME)
+    previous_snapshots = previous.get("snapshots") if isinstance(previous.get("snapshots"), list) else []
+    created_at = datetime.now(timezone.utc).isoformat()
+    registry = {
+        "schema_version": 2,
+        "storage_mode": "locus_registry",
+        "source_database": "pubmlst_neisseria_seqdef",
+        "created_at": created_at,
+        "updated_at": created_at,
+        "loci": {},
+        "snapshots": previous_snapshots,
+    }
+    for meta in _load_locus_meta_files(root):
+        _upsert_registry_locus_version(registry, root, meta, created_at=created_at)
+    _write_pubmlst_registry(root, registry)
+    return registry
+
+
+def _write_pubmlst_registry(root: Path, registry: dict[str, Any]) -> None:
+    root = root.resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    path = root / REGISTRY_NAME
+    temp_path = path.with_suffix(".tmp")
+    temp_path.write_text(json.dumps(registry, ensure_ascii=False, indent=2), encoding="utf-8")
+    temp_path.replace(path)
+
+
+def _registry_active_state(registry: dict[str, Any]) -> dict[str, str]:
+    loci = registry.get("loci") if isinstance(registry.get("loci"), dict) else {}
+    return {
+        str(safe_name): str(payload.get("active_version_id") or "")
+        for safe_name, payload in loci.items()
+        if isinstance(payload, dict) and str(payload.get("active_version_id") or "")
+    }
+
+
+def _registry_active_records(registry: dict[str, Any]) -> list[dict[str, Any]]:
+    loci = registry.get("loci") if isinstance(registry.get("loci"), dict) else {}
+    records: list[dict[str, Any]] = []
+    for safe_name, locus_payload in loci.items():
+        if not isinstance(locus_payload, dict):
+            continue
+        active_version_id = str(locus_payload.get("active_version_id") or "")
+        versions = locus_payload.get("versions") if isinstance(locus_payload.get("versions"), dict) else {}
+        record = versions.get(active_version_id)
+        if isinstance(record, dict):
+            active_safe_name = str(record.get("safe_name") or safe_name)
+            records.append({
+                **record,
+                "safe_name": active_safe_name,
+                "active": True,
+                "fasta_path": str(record.get("fasta_path") or record.get("fasta") or ""),
+                "fasta": f"alleles/{active_safe_name}.fasta",
+            })
+    return records
+
+
+def _latest_registry_snapshot(registry: dict[str, Any]) -> dict[str, Any] | None:
+    snapshots = registry.get("snapshots") if isinstance(registry.get("snapshots"), list) else []
+    valid = [item for item in snapshots if isinstance(item, dict)]
+    if not valid:
+        return None
+    return max(valid, key=lambda item: str(item.get("created_at") or ""))
+
+
+def _registry_snapshot_by_id(registry: dict[str, Any], version_id: str) -> dict[str, Any] | None:
+    snapshots = registry.get("snapshots") if isinstance(registry.get("snapshots"), list) else []
+    for snapshot in snapshots:
+        if isinstance(snapshot, dict) and str(snapshot.get("version_id") or "") == version_id:
+            return snapshot
+    return None
+
+
+def _registry_snapshot_fingerprint(payload: dict[str, Any]) -> str:
+    states = payload.get("locus_states") if isinstance(payload.get("locus_states"), dict) else {}
+    digest = hashlib.sha256(json.dumps(sorted(states.items()), ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
+    return f"registry:{digest}"
+
+
+def _public_registry_snapshot_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    public_payload = {
+        key: value
+        for key, value in payload.items()
+        if key not in {"locus_states"}
+    }
+    public_payload.setdefault("storage_mode", "locus_registry")
+    public_payload.setdefault("changed_file_count", len(payload.get("changed_loci") if isinstance(payload.get("changed_loci"), list) else []))
+    public_payload.setdefault("deleted_file_count", len(payload.get("deleted_loci") if isinstance(payload.get("deleted_loci"), list) else []))
+    public_payload.setdefault("file_count", len(payload.get("locus_states") if isinstance(payload.get("locus_states"), dict) else {}))
+    return public_payload
+
+
+def _upsert_registry_locus_version(registry: dict[str, Any], root: Path, meta: dict[str, Any], *, created_at: str | None = None) -> dict[str, Any] | None:
+    safe_name = safe_filename(str(meta.get("safe_name") or meta.get("locus") or ""))
+    if not safe_name:
+        return None
+    root = root.resolve()
+    source_fasta = root / str(meta.get("fasta") or f"alleles/{safe_name}.fasta")
+    if not source_fasta.is_file():
+        return None
+    digest = _sha256_file(source_fasta)
+    version_id = f"{safe_name}-{digest[:16]}"
+    version_dir = root / LOCUS_VERSION_DIR_NAME / safe_name
+    version_dir.mkdir(parents=True, exist_ok=True)
+    version_fasta = version_dir / f"{version_id}.fasta"
+    if not version_fasta.is_file():
+        shutil.copy2(source_fasta, version_fasta)
+    version_meta = {
+        **meta,
+        "locus": str(meta.get("locus") or safe_name),
+        "safe_name": safe_name,
+        "locus_version_id": version_id,
+        "active": True,
+        "fasta_path": version_fasta.relative_to(root).as_posix(),
+        "fasta": version_fasta.relative_to(root).as_posix(),
+        "allele_count": int(meta.get("allele_count") or count_fasta_records(version_fasta.read_text(encoding="utf-8", errors="replace"))),
+        "sha256": digest,
+        "created_at": created_at or str(meta.get("downloaded_at") or datetime.now(timezone.utc).isoformat()),
+        "downloaded_at": str(meta.get("downloaded_at") or created_at or datetime.now(timezone.utc).isoformat()),
+    }
+    locus_entry = registry.setdefault("loci", {}).setdefault(
+        safe_name,
+        {
+            "locus": version_meta["locus"],
+            "safe_name": safe_name,
+            "active_version_id": version_id,
+            "versions": {},
+        },
+    )
+    versions = locus_entry.setdefault("versions", {})
+    for existing in versions.values():
+        if isinstance(existing, dict):
+            existing["active"] = False
+    versions[version_id] = version_meta
+    locus_entry["locus"] = version_meta["locus"]
+    locus_entry["safe_name"] = safe_name
+    locus_entry["active_version_id"] = version_id
+    return version_meta
+
+
+def _activate_registry_snapshot(registry: dict[str, Any], snapshot: dict[str, Any]) -> None:
+    states = snapshot.get("locus_states") if isinstance(snapshot.get("locus_states"), dict) else {}
+    loci = registry.get("loci") if isinstance(registry.get("loci"), dict) else {}
+    for safe_name, locus_payload in loci.items():
+        if not isinstance(locus_payload, dict):
+            continue
+        target_version_id = str(states.get(safe_name) or "")
+        versions = locus_payload.get("versions") if isinstance(locus_payload.get("versions"), dict) else {}
+        if target_version_id and target_version_id in versions:
+            locus_payload["active_version_id"] = target_version_id
+        for version_id, version_payload in versions.items():
+            if isinstance(version_payload, dict):
+                version_payload["active"] = version_id == locus_payload.get("active_version_id")
+
+
+def _materialize_active_registry(root: Path, registry: dict[str, Any]) -> None:
+    root = root.resolve()
+    allele_dir = root / "alleles"
+    allele_dir.mkdir(parents=True, exist_ok=True)
+    records: list[dict[str, Any]] = []
+    for record in _registry_active_records(registry):
+        safe_name = safe_filename(str(record.get("safe_name") or record.get("locus") or ""))
+        source = root / str(record.get("fasta_path") or record.get("fasta") or "")
+        if not safe_name or not source.is_file():
+            continue
+        active_fasta = allele_dir / f"{safe_name}.fasta"
+        shutil.copy2(source, active_fasta)
+        active_meta = {
+            **record,
+            "active": True,
+            "fasta": active_fasta.relative_to(root).as_posix(),
+            "fasta_path": record.get("fasta_path") or source.relative_to(root).as_posix(),
+        }
+        (allele_dir / f"{safe_name}.json").write_text(json.dumps(active_meta, ensure_ascii=False, indent=2), encoding="utf-8")
+        records.append(active_meta)
+    _write_manifest(root, sorted(records, key=lambda item: str(item.get("safe_name") or item.get("locus") or "").lower()), [])
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _restore_legacy_pubmlst_version(root: Path, *, version_id: str, operator: str = "") -> dict[str, Any]:
+    safe_id = _safe_pubmlst_version_id(version_id)
+    version_root = root / VERSION_DIR_NAME
+    snapshot_dir = (version_root / safe_id).resolve()
+    if version_root.resolve() not in snapshot_dir.parents or not snapshot_dir.is_dir():
+        raise FileNotFoundError(f"PubMLST 版本不存在: {safe_id}")
+    metadata = _read_json(snapshot_dir / "version.json")
+    snapshot_pubmlst_version(root, operator=operator, reason="pre-rollback", note=f"回退到 {safe_id} 前自动保护")
+    materialized_dir = version_root / f".{safe_id}.restore.tmp"
+    if materialized_dir.exists():
+        shutil.rmtree(materialized_dir)
+    materialized_dir.mkdir(parents=True)
+    try:
+        _materialize_pubmlst_version(root, safe_id, materialized_dir)
+    except Exception:
+        shutil.rmtree(materialized_dir, ignore_errors=True)
+        raise
+    for name in SNAPSHOT_ITEMS:
+        target = root / name
+        if target.is_dir():
+            shutil.rmtree(target)
+        elif target.exists():
+            target.unlink()
+    for name in SNAPSHOT_ITEMS:
+        source = materialized_dir / name
+        target = root / name
+        if not source.exists():
+            continue
+        if source.is_dir():
+            shutil.copytree(source, target)
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+    shutil.rmtree(materialized_dir, ignore_errors=True)
+    registry = _rebuild_pubmlst_registry_from_active_files(root)
+    _materialize_active_registry(root, registry)
+    restored_at = datetime.now(timezone.utc).isoformat()
+    (root / "update_status.json").write_text(
+        json.dumps({**(_read_json(root / "update_status.json") or {}), "status": "restored", "phase": "rollback", "restored_version_id": safe_id, "restored_at": restored_at, "operator": operator}, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    return {
+        "status": "ok",
+        "restored_version": _public_pubmlst_version_payload(metadata) if metadata else {"version_id": safe_id, "version_label": safe_id},
+        "restored_at": restored_at,
+        "overview": build_pubmlst_overview(root),
+    }
 
 
 def _collect_pubmlst_manifest(source_root: Path) -> dict[str, dict[str, Any]]:
@@ -885,6 +1138,13 @@ def update_pubmlst_alleles(
     downloaded = _dedupe_locus_records(downloaded)
     unchanged = _dedupe_locus_records(unchanged)
     remote_records.sort(key=lambda item: str(item.get("locus") or item.get("safe_name") or "").lower())
+    registry = _ensure_pubmlst_registry(root)
+    registry_updated_at = datetime.now(timezone.utc).isoformat()
+    for record in remote_records:
+        _upsert_registry_locus_version(registry, root, record, created_at=registry_updated_at)
+    registry["updated_at"] = registry_updated_at
+    _write_pubmlst_registry(root, registry)
+    _materialize_active_registry(root, registry)
     _write_loci_file(root, loci_urls, started_at)
     _write_manifest(root, remote_records, errors)
 
@@ -1235,6 +1495,15 @@ def _dedupe_locus_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]
 
 
 def _load_locus_meta(root: Path) -> list[dict[str, Any]]:
+    registry = _read_json(root / REGISTRY_NAME)
+    if registry.get("schema_version") == 2 and isinstance(registry.get("loci"), dict):
+        records = _registry_active_records(registry)
+        if records:
+            return records
+    return _load_locus_meta_files(root)
+
+
+def _load_locus_meta_files(root: Path) -> list[dict[str, Any]]:
     manifest_path = root / "manifest.jsonl"
     by_safe_name: dict[str, dict[str, Any]] = {}
     if manifest_path.is_file():
