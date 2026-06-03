@@ -85,6 +85,17 @@ def create_app() -> Flask:
         human_bp=human_bp,
     )
 
+    @app.context_processor
+    def inject_static_asset_version() -> dict[str, Any]:
+        def static_asset_version(filename: str) -> str:
+            path = APP_ROOT / "static" / str(filename or "")
+            try:
+                return str(int(path.stat().st_mtime))
+            except OSError:
+                return "1"
+
+        return {"static_asset_version": static_asset_version}
+
     @app.errorhandler(ValidationError)
     def handle_validation_error(exc: ValidationError):
         return jsonify({"error": str(exc)}), 400

@@ -49,6 +49,7 @@ const state = {
   analysisJob: null,
   analysisJobPoller: null,
   analysisJobCompletedSeen: 0,
+  analysisJobControlPending: "",
   dismissedTaskCenterKey: "",
   treeJob: null,
   treeJobPoller: null,
@@ -128,7 +129,8 @@ function bindChrome() {
     }
     const controlButton = event.target.closest("[data-analysis-job-control]");
     if (controlButton) {
-      controlAnalysisJob(controlButton.dataset.analysisJobControl);
+      event.preventDefault();
+      controlAnalysisJob(controlButton.dataset.analysisJobControl, controlButton.dataset.analysisJobId);
       return;
     }
     const clickedDropdown = event.target.closest(".action-dropdown");
@@ -1666,6 +1668,7 @@ function renderRecords() {
     });
   });
   container.querySelectorAll("[data-action]").forEach((button) => button.addEventListener("click", handleRecordAction));
+  bindAnalysisJobControlButtons(container);
 }
 
 function renderCohortViews() {
@@ -4561,6 +4564,8 @@ function renderTaskCenterCard(job) {
   const percent = total ? Math.round((completed / total) * 100) : 0;
   const isPaused = job.status === "paused";
   const isStopping = job.status === "stopping";
+  const pendingAction = state.analysisJobControlPending;
+  const isControlPending = Boolean(pendingAction);
   const dismissKey = buildTaskCenterKey(job);
   if (!isActive && state.dismissedTaskCenterKey === dismissKey) {
     return "";
@@ -4584,8 +4589,12 @@ function renderTaskCenterCard(job) {
       </div>
       ${isActive ? `
         <div class="queue-progress-controls">
-          ${isPaused ? `<button class="database-action-button database-action-button-primary" type="button" data-analysis-job-control="resume">继续</button>` : `<button class="database-action-button database-action-button-subtle" type="button" data-analysis-job-control="pause" ${isStopping ? "disabled" : ""}>暂停</button>`}
-          <button class="database-action-button database-action-button-subtle is-danger" type="button" data-analysis-job-control="stop" ${isStopping ? "disabled" : ""}>停止</button>
+          ${isPaused ? `
+            <button class="database-action-button database-action-button-primary ${pendingAction === "resume" ? "is-submitting" : ""}" type="button" data-analysis-job-control="resume" data-analysis-job-id="${escapeAttr(job.job_id || "")}" ${isControlPending ? "disabled" : ""}>${pendingAction === "resume" ? "继续中..." : "继续"}</button>
+          ` : `
+            <button class="database-action-button database-action-button-subtle ${pendingAction === "pause" ? "is-submitting" : ""}" type="button" data-analysis-job-control="pause" data-analysis-job-id="${escapeAttr(job.job_id || "")}" ${isStopping || isControlPending ? "disabled" : ""}>${pendingAction === "pause" ? "暂停中..." : "暂停"}</button>
+          `}
+          <button class="database-action-button database-action-button-subtle is-danger ${pendingAction === "stop" ? "is-submitting" : ""}" type="button" data-analysis-job-control="stop" data-analysis-job-id="${escapeAttr(job.job_id || "")}" ${isStopping || isControlPending ? "disabled" : ""}>${pendingAction === "stop" ? "停止中..." : "停止"}</button>
         </div>
       ` : `
         <div class="queue-progress-controls">
@@ -4596,18 +4605,58 @@ function renderTaskCenterCard(job) {
   `;
 }
 
-async function controlAnalysisJob(action) {
-  if (!state.analysisJob?.job_id || !action) return;
-  const job = await requestJson(`/api/database/analysis-jobs/${encodeURIComponent(state.analysisJob.job_id)}/control`, {
-    method: "POST",
-    body: { action },
+function bindAnalysisJobControlButtons(root = document) {
+  root.querySelectorAll("[data-analysis-job-control]").forEach((button) => {
+    if (button.dataset.analysisJobControlBound === "true") return;
+    button.dataset.analysisJobControlBound = "true";
+    button.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      controlAnalysisJob(button.dataset.analysisJobControl, button.dataset.analysisJobId);
+    });
   });
-  state.analysisJob = job;
-  state.batchAnalyzing = isAnalysisJobActive(job);
-  renderRecords();
-  renderAnalysisJobProgress(job);
-  if (isAnalysisJobActive(job)) {
-    startAnalysisJobPolling(job.job_id);
+}
+
+async function controlAnalysisJob(action, jobId = "") {
+  const activeJobId = String(jobId || state.analysisJob?.job_id || "").trim();
+  if (!activeJobId || !action || state.analysisJobControlPending) return;
+  const previousJob = state.analysisJob ? { ...state.analysisJob } : null;
+  state.analysisJobControlPending = action;
+  if (state.analysisJob?.job_id === activeJobId) {
+    const optimisticStatus = action === "pause" ? "pausing" : action === "stop" ? "stopping" : "running";
+    const optimisticMessage = action === "pause"
+      ? "已请求暂停，当前样本完成后暂停"
+      : action === "stop"
+        ? "已请求停止，当前样本完成后终止剩余队列"
+        : "已继续批量分析";
+    state.analysisJob = { ...state.analysisJob, status: optimisticStatus, message: optimisticMessage };
+    state.batchAnalyzing = isAnalysisJobActive(state.analysisJob);
+    renderRecords();
+    renderAnalysisJobProgress(state.analysisJob);
+  }
+  try {
+    const job = await requestJson(`/api/database/analysis-jobs/${encodeURIComponent(activeJobId)}/control`, {
+      method: "POST",
+      body: { action },
+    });
+    state.analysisJob = job;
+    state.batchAnalyzing = isAnalysisJobActive(job);
+    state.analysisJobControlPending = "";
+    renderRecords();
+    renderAnalysisJobProgress(job);
+    if (isAnalysisJobActive(job)) {
+      startAnalysisJobPolling(job.job_id);
+    } else {
+      stopAnalysisJobPolling();
+    }
+  } catch (error) {
+    state.analysisJobControlPending = "";
+    if (previousJob) {
+      state.analysisJob = previousJob;
+      state.batchAnalyzing = isAnalysisJobActive(previousJob);
+    }
+    renderRecords();
+    showToast(error.message || "任务控制失败");
   }
 }
 
@@ -4616,6 +4665,7 @@ function updateAnalysisJobInline(job) {
   const markup = renderTaskCenterCard(job);
   if (progress) {
     progress.outerHTML = markup;
+    bindAnalysisJobControlButtons(document);
     return;
   }
   if (!markup) return;
