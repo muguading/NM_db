@@ -24,6 +24,7 @@ const state = {
   currentVisibleRecords: [],
   activeKnowledgeTab: "pubmlst",
   knowledgeSearch: "",
+  pubmlstVersionsCollapsed: false,
   amrKnowledgeSearch: "",
   amrFilters: {},
   amrSortKey: "gene",
@@ -355,6 +356,12 @@ function bindDatabasePanel() {
     const snapshotPubmlstButton = event.target.closest("[data-pubmlst-snapshot]");
     if (snapshotPubmlstButton) {
       createPubmlstSnapshot();
+      return;
+    }
+    const togglePubmlstVersionsButton = event.target.closest("[data-pubmlst-version-toggle]");
+    if (togglePubmlstVersionsButton) {
+      state.pubmlstVersionsCollapsed = !state.pubmlstVersionsCollapsed;
+      renderKnowledge();
       return;
     }
     const restorePubmlstButton = event.target.closest("[data-pubmlst-restore]");
@@ -6546,15 +6553,19 @@ function PubmlstOverview({ knowledge, topLoci, recentUpdates, totalAlleles, dnaL
 
 function PubmlstVersionPanel(versions) {
   const rows = Array.isArray(versions) ? versions.slice(0, 6) : [];
+  const collapsed = Boolean(state.pubmlstVersionsCollapsed);
   return `
-    <section class="pubmlst-version-panel" aria-label="PubMLST 版本控制">
+    <section class="pubmlst-version-panel ${collapsed ? "is-collapsed" : ""}" aria-label="PubMLST 版本控制">
       <div class="pubmlst-version-head">
         <div>
           <strong>版本控制</strong>
           <span>${rows.length ? `最近 ${rows.length} 个快照` : "尚未保存 PubMLST 版本"}</span>
         </div>
+        <button class="resistance-button resistance-button-secondary pubmlst-version-toggle" type="button" data-pubmlst-version-toggle aria-expanded="${!collapsed}" aria-controls="pubmlst-version-list">
+          ${collapsed ? "展开版本" : "收起版本"}
+        </button>
       </div>
-      <div class="pubmlst-version-list">
+      <div id="pubmlst-version-list" class="pubmlst-version-list" ${collapsed ? "hidden" : ""}>
         ${rows.map((item, index) => `
           <article class="pubmlst-version-card ${index === 0 ? "is-latest" : ""}">
             <div>
