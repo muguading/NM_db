@@ -968,17 +968,56 @@ async function restorePubmlstSnapshot(versionId) {
     confirmText: "回退到此版本",
   }))) return;
   const button = $(`[data-pubmlst-restore="${CSS.escape(versionId)}"]`);
-  if (button) button.disabled = true;
+  setPubmlstVersionActionsBusy(true);
+  if (button) {
+    button.disabled = true;
+    button.textContent = "正在回退...";
+  }
+  beginKnowledgeProgress(12);
+  renderKnowledgeOperationResult(
+    "正在回退 PubMLST 版本",
+    `正在回退到 ${versionId}。系统会先保存当前状态作为保护快照，然后重建 PubMLST 资产。`,
+    [],
+    { percent: state.knowledgeProgressValue, stage: "准备版本回退" },
+  );
+  animateKnowledgeProgress(88);
   try {
-    const result = await requestJson(`/api/knowledge/pubmlst/versions/${encodeURIComponent(versionId)}/restore`, { method: "POST", body: {} });
+    const result = await requestJson(`/api/knowledge/pubmlst/versions/${encodeURIComponent(versionId)}/restore`, { method: "POST", body: {}, silent: true });
+    finishKnowledgeProgress();
     state.knowledge = result.knowledge || state.knowledge;
     renderKnowledge();
-    showToast(`PubMLST 已回退：${result.restore?.restored_version?.version_label || versionId}`);
+    const restoredLabel = result.restore?.restored_version?.version_label || versionId;
+    renderKnowledgeOperationResult(
+      "PubMLST 回退完成",
+      `已回退到 ${restoredLabel}。当前库已按该版本重建，回退前状态已自动保存为保护快照。`,
+      [],
+      null,
+    );
+    showToast(`PubMLST 已回退：${restoredLabel}`);
   } catch (error) {
+    stopKnowledgeProgress();
     renderKnowledgeOperationResult("PubMLST 回退失败", error.message || "无法恢复该版本。", [], null);
+    showToast("PubMLST 回退失败");
   } finally {
-    if (button) button.disabled = false;
+    stopKnowledgeProgress();
+    setPubmlstVersionActionsBusy(false);
+    if (button && document.body.contains(button)) {
+      button.disabled = false;
+      button.textContent = "回退到此版本";
+    }
   }
+}
+
+function setPubmlstVersionActionsBusy(busy) {
+  $$("[data-pubmlst-restore], [data-pubmlst-delete], [data-pubmlst-delete-folded], [data-pubmlst-snapshot], [data-pubmlst-update], [data-pubmlst-refresh]").forEach((item) => {
+    if (busy) {
+      item.dataset.pubmlstWasDisabled = item.disabled ? "true" : "false";
+      item.disabled = true;
+      return;
+    }
+    item.disabled = item.dataset.pubmlstWasDisabled === "true";
+    delete item.dataset.pubmlstWasDisabled;
+  });
 }
 
 async function deletePubmlstSnapshot(versionId) {
