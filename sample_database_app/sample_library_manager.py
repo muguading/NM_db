@@ -1437,6 +1437,7 @@ class SampleLibraryManager:
                 run_root=run_root,
                 signature=str(analysis_context.get("signature") or ""),
                 semantic_signature=_semantic_analysis_signature(current_signature_payload),
+                analysis_context=analysis_context,
             )
             if previous_run:
                 previous_output_dir = previous_run["output_dir"]
@@ -1575,6 +1576,7 @@ class SampleLibraryManager:
             run_root=run_root,
             signature=signature,
             semantic_signature=semantic_signature,
+            analysis_context=analysis_context,
         )
         if previous_run:
             exact_match = _metadata_value(record, "analysis_signature") == signature or previous_run.get("signature") == signature
@@ -1922,6 +1924,7 @@ class SampleLibraryManager:
         run_root: Path,
         signature: str,
         semantic_signature: str = "",
+        analysis_context: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         if not signature:
             return None
@@ -1931,6 +1934,20 @@ class SampleLibraryManager:
         metadata_output = Path(metadata_output_text).expanduser()
         metadata_provenance = Path(metadata_provenance_text).expanduser() if metadata_provenance_text else metadata_output / "fasta_only_provenance.json"
         metadata_log = Path(metadata_log_text).expanduser() if metadata_log_text else metadata_output / "sample_database_analysis.log"
+        if (
+            analysis_context
+            and metadata_output_text
+            and metadata_output.is_dir()
+            and _metadata_value(record, "analysis_status") in {"completed", "skipped_unchanged"}
+        ):
+            repaired = self._repair_missing_fasta_analysis_provenance(
+                record=record,
+                run_root=run_root,
+                output_dir=metadata_output,
+                analysis_context=analysis_context,
+            )
+            if repaired and (repaired.get("signature") == signature or (semantic_signature and repaired.get("semantic_signature") == semantic_signature)):
+                return repaired
         if (
             _metadata_value(record, "analysis_signature") == signature
             and _metadata_value(record, "analysis_status") in {"completed", "skipped_unchanged"}
@@ -1962,6 +1979,73 @@ class SampleLibraryManager:
             if marker.get("signature") == signature or (semantic_signature and marker.get("semantic_signature") == semantic_signature):
                 return marker
         return None
+
+    def _repair_missing_fasta_analysis_provenance(
+        self,
+        *,
+        record: dict[str, Any],
+        run_root: Path,
+        output_dir: Path,
+        analysis_context: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        provenance_text = _metadata_value(record, "analysis_provenance_path")
+        log_text = _metadata_value(record, "analysis_log_path")
+        provenance_path = Path(provenance_text).expanduser() if provenance_text else output_dir / "fasta_only_provenance.json"
+        log_path = Path(log_text).expanduser() if log_text else output_dir / "sample_database_analysis.log"
+        if provenance_path.is_file() and log_path.is_file():
+            return None
+        collected = self._collect_pipeline_result(output_dir)
+        has_reusable_output = any(
+            collected.get(key)
+            for key in (
+                "assemble_result_path",
+                "mlst_result_path",
+                "pubmlst_allele_best_path",
+                "amr_mutation_result_path",
+            )
+        )
+        if not has_reusable_output:
+            return None
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        if not log_path.is_file():
+            log_path.write_text(
+                "\n".join(
+                    [
+                        "$ repair-missing-fasta-analysis-provenance",
+                        f"REPAIRED_AT={self._now()}",
+                        f"SAMPLE={record.get('sample_name') or record.get('sample_key') or ''}",
+                        f"OUTPUT_DIR={output_dir}",
+                        f"ANALYSIS_SIGNATURE={analysis_context.get('signature', '')}",
+                        "REASON=existing FASTA analysis outputs were present but provenance/log files were missing",
+                        "",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+        if not provenance_path.is_file():
+            provenance_path = self._write_fasta_analysis_provenance(
+                output_dir=output_dir,
+                analysis_context=analysis_context,
+                command=["repair-missing-fasta-analysis-provenance"],
+                thread=0,
+                skip_serotype=bool((analysis_context.get("signature_payload") or {}).get("skip_serotype")),
+                completed=None,
+            )
+        self._write_fasta_analysis_index(
+            run_root=run_root,
+            output_dir=output_dir,
+            analysis_context=analysis_context,
+            provenance_path=provenance_path,
+            log_path=log_path,
+        )
+        return {
+            "signature": str(analysis_context.get("signature") or ""),
+            "semantic_signature": _semantic_analysis_signature(analysis_context.get("signature_payload")),
+            "signature_payload": analysis_context.get("signature_payload") if isinstance(analysis_context.get("signature_payload"), dict) else {},
+            "output_dir": output_dir.resolve(),
+            "provenance_path": provenance_path.resolve() if provenance_path.exists() else provenance_path,
+            "log_path": log_path.resolve() if log_path.exists() else log_path,
+        }
 
     def _find_latest_completed_fasta_analysis_run(
         self,
