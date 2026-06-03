@@ -848,6 +848,7 @@ def preview_pubmlst_updates(
         "pubmlst_note": _access_note(),
         "check_mode": "full_locus_count",
         "changed_loci": changed[:50],
+        "changed_locus_urls": [str(item.get("locus_url") or "") for item in changed if item.get("locus_url")],
     }
 
 
@@ -991,6 +992,7 @@ def _preview_single_locus_update(locus_url: str, local_by_safe: dict[str, dict[s
             "allele_count": remote_count,
             "last_updated": allele_summary.get("last_updated", ""),
             "reason": "new",
+            "locus_url": locus_url,
         }
     if remote_count != local_count:
         return {
@@ -1000,6 +1002,7 @@ def _preview_single_locus_update(locus_url: str, local_by_safe: dict[str, dict[s
             "allele_count": remote_count,
             "last_updated": allele_summary.get("last_updated", ""),
             "reason": "updated",
+            "locus_url": locus_url,
         }
     return {
         "locus": locus_id,
@@ -1028,6 +1031,7 @@ def update_pubmlst_alleles(
     root: Path = DEFAULT_ROOT,
     *,
     workers: int = 6,
+    target_locus_urls: list[str] | None = None,
     progress_callback: ProgressCallback | None = None,
     cancel_checker: CancelChecker | None = None,
 ) -> dict[str, Any]:
@@ -1042,15 +1046,35 @@ def update_pubmlst_alleles(
     if not isinstance(loci_urls, list) or not loci_urls:
         raise RuntimeError("PubMLST 未返回 loci 列表")
 
-    local_by_safe = {str(item.get("safe_name") or safe_filename(str(item.get("locus") or ""))): item for item in _load_locus_meta(root)}
+    all_loci_urls = [str(item) for item in loci_urls]
+    requested_locus_urls = [str(item).strip() for item in (target_locus_urls or []) if str(item).strip()]
+    requested_safe_names = {safe_filename(_locus_id_from_url(item)) for item in requested_locus_urls}
+    sync_loci_urls = [
+        item for item in all_loci_urls
+        if safe_filename(_locus_id_from_url(item)) in requested_safe_names
+    ] if requested_locus_urls else all_loci_urls
+    if requested_locus_urls and not sync_loci_urls:
+        raise RuntimeError("PubMLST 差异 locus 列表为空，无法执行增量更新")
+    target_safe_names = {safe_filename(_locus_id_from_url(item)) for item in sync_loci_urls}
+    incremental_run = bool(requested_locus_urls)
+
+    local_records = _load_locus_meta(root)
+    local_by_safe = {str(item.get("safe_name") or safe_filename(str(item.get("locus") or ""))): item for item in local_records}
+    unchanged_local_records = [
+        dict(item)
+        for item in local_records
+        if safe_filename(str(item.get("safe_name") or item.get("locus") or "")) not in target_safe_names
+    ]
     downloaded: list[dict[str, Any]] = []
-    unchanged: list[dict[str, Any]] = []
+    unchanged: list[dict[str, Any]] = list(unchanged_local_records)
     errors: list[dict[str, str]] = []
-    remote_records: list[dict[str, Any]] = []
-    checkpoint = _load_update_checkpoint(root, loci_urls, authenticated=bool(api_key))
+    remote_records: list[dict[str, Any]] = list(unchanged_local_records)
+    synced_records: list[dict[str, Any]] = []
+    checkpoint = _load_update_checkpoint(root, sync_loci_urls, authenticated=bool(api_key))
     completed_records = _checkpoint_completed_records(root, checkpoint)
     completed_safe_names = {str(item.get("safe_name") or safe_filename(str(item.get("locus") or ""))) for item in completed_records}
     completed_count = len(completed_records)
+    synced_records.extend(completed_records)
     remote_records.extend(completed_records)
     for record in completed_records:
         if record.get("status") in {"downloaded", "updated", "new"}:
@@ -1065,10 +1089,14 @@ def update_pubmlst_alleles(
         "started_at": checkpoint.get("started_at") or started_at,
         "resumed_at": started_at if completed_records else "",
         "authenticated": bool(api_key),
-        "total": len(loci_urls),
+        "incremental": incremental_run,
+        "total_locus_count": len(all_loci_urls),
+        "total": len(sync_loci_urls),
+        "target_safe_names": sorted(target_safe_names),
+        "target_locus_urls": sync_loci_urls,
         "completed": completed_count,
         "completed_safe_names": sorted(completed_safe_names),
-        "records": remote_records,
+        "records": synced_records,
         "errors": errors,
     }
     _write_update_checkpoint(root, checkpoint_payload)
@@ -1077,8 +1105,16 @@ def update_pubmlst_alleles(
         progress_callback,
         phase="updating",
         completed=completed_count,
-        total=len(loci_urls),
-        message="正在续跑 PubMLST allele FASTA" if completed_count else "正在同步 PubMLST allele FASTA",
+        total=len(sync_loci_urls),
+        message=(
+            f"正在续跑 {len(sync_loci_urls)} 个变化 locus"
+            if completed_count and incremental_run
+            else "正在续跑 PubMLST allele FASTA"
+            if completed_count
+            else f"正在同步 {len(sync_loci_urls)} 个变化 locus"
+            if incremental_run
+            else "正在同步 PubMLST allele FASTA"
+        ),
         updated_count=len(downloaded),
         unchanged_count=len(unchanged),
         error_count=len(errors),
@@ -1087,7 +1123,7 @@ def update_pubmlst_alleles(
     with ThreadPoolExecutor(max_workers=worker_count) as pool:
         future_map = {
             pool.submit(_sync_locus, str(locus_url), local_by_safe, root, allele_dir, api_key): str(locus_url)
-            for locus_url in loci_urls
+            for locus_url in sync_loci_urls
             if safe_filename(_locus_id_from_url(str(locus_url))) not in completed_safe_names
         }
         for future in as_completed(future_map):
@@ -1100,6 +1136,7 @@ def update_pubmlst_alleles(
             completed_count += 1
             try:
                 record = future.result()
+                synced_records.append(record)
                 remote_records.append(record)
                 completed_safe_names.add(str(record.get("safe_name") or safe_filename(str(record.get("locus") or ""))))
                 if record.get("status") in {"downloaded", "updated", "new"}:
@@ -1112,7 +1149,7 @@ def update_pubmlst_alleles(
                 {
                     "completed": completed_count,
                     "completed_safe_names": sorted(completed_safe_names),
-                    "records": remote_records,
+                    "records": synced_records,
                     "errors": errors,
                     "updated_at": datetime.now(timezone.utc).isoformat(),
                 }
@@ -1122,8 +1159,8 @@ def update_pubmlst_alleles(
                 progress_callback,
                 phase="updating",
                 completed=completed_count,
-                total=len(loci_urls),
-                message=f"已同步 {completed_count} / {len(loci_urls)} 个 locus",
+                total=len(sync_loci_urls),
+                message=f"已同步 {completed_count} / {len(sync_loci_urls)} 个变化 locus" if incremental_run else f"已同步 {completed_count} / {len(sync_loci_urls)} 个 locus",
                 updated_count=len(downloaded),
                 unchanged_count=len(unchanged),
                 error_count=len(errors),
@@ -1140,7 +1177,7 @@ def update_pubmlst_alleles(
     remote_records.sort(key=lambda item: str(item.get("locus") or item.get("safe_name") or "").lower())
     registry = _ensure_pubmlst_registry(root)
     registry_updated_at = datetime.now(timezone.utc).isoformat()
-    for record in remote_records:
+    for record in synced_records:
         _upsert_registry_locus_version(registry, root, record, created_at=registry_updated_at)
     registry["updated_at"] = registry_updated_at
     _write_pubmlst_registry(root, registry)
@@ -1155,6 +1192,8 @@ def update_pubmlst_alleles(
         "started_at": started_at,
         "finished_at": finished_at,
         "locus_count": len(loci_urls),
+        "incremental": incremental_run,
+        "synced_locus_count": len(sync_loci_urls),
         "downloaded_or_present": len(remote_records),
         "updated_count": len(downloaded),
         "unchanged_count": len(unchanged),
@@ -1171,10 +1210,16 @@ def update_pubmlst_alleles(
         **summary,
         "updated_loci": downloaded[:50],
     }
-    checkpoint_payload.update({"status": "running", "phase": "building_blast", "completed": len(loci_urls), "records": remote_records, "errors": errors})
+    checkpoint_payload.update({"status": "running", "phase": "building_blast", "completed": len(sync_loci_urls), "records": synced_records, "errors": errors})
     _write_update_checkpoint(root, checkpoint_payload)
     try:
-        blast_state = build_pubmlst_blast_databases(root, workers=worker_count, progress_callback=progress_callback, cancel_checker=cancel_checker)
+        blast_state = build_pubmlst_blast_databases(
+            root,
+            workers=worker_count,
+            target_safe_names=sorted(target_safe_names) if incremental_run else None,
+            progress_callback=progress_callback,
+            cancel_checker=cancel_checker,
+        )
     except PubmlstOperationCancelled:
         checkpoint_payload.update({"status": "cancelled", "phase": "building_blast", "finished_at": datetime.now(timezone.utc).isoformat()})
         _write_update_checkpoint(root, checkpoint_payload)
@@ -1191,6 +1236,7 @@ def build_pubmlst_blast_databases(
     root: Path = DEFAULT_ROOT,
     *,
     workers: int = 4,
+    target_safe_names: list[str] | None = None,
     progress_callback: ProgressCallback | None = None,
     cancel_checker: CancelChecker | None = None,
 ) -> dict[str, Any]:
@@ -1203,11 +1249,19 @@ def build_pubmlst_blast_databases(
     db_dir.mkdir(parents=True, exist_ok=True)
     normalized_dir.mkdir(parents=True, exist_ok=True)
     started_at = datetime.now(timezone.utc).isoformat()
+    existing_state = _read_json(blast_dir / "blast_db.json")
+    target_safe_name_set = {safe_filename(str(item)) for item in target_safe_names or [] if str(item).strip()}
+    incremental_run = target_safe_names is not None
     records = _load_locus_meta(root)
     nucleotide_records = [
         item for item in records
         if str(item.get("data_type") or "").strip().lower() in {"dna", "nucleotide", ""}
     ]
+    if target_safe_name_set:
+        nucleotide_records = [
+            item for item in nucleotide_records
+            if safe_filename(str(item.get("safe_name") or item.get("locus") or "")) in target_safe_name_set
+        ]
     makeblastdb = (
         shutil.which("makeblastdb")
         or str(Path("/opt/homebrew/Caskroom/mambaforge/base/envs/nm_fasta_pipeline/bin/makeblastdb"))
@@ -1223,13 +1277,36 @@ def build_pubmlst_blast_databases(
         jobs.append({"locus": locus, "safe_name": safe_name, "fasta_path": str(fasta_path)})
 
     if not jobs:
+        if incremental_run and isinstance(existing_state.get("dbs"), list):
+            finished_at = datetime.now(timezone.utc).isoformat()
+            existing_dbs = [item for item in existing_state.get("dbs", []) if isinstance(item, dict)]
+            existing_errors = [item for item in existing_state.get("errors", []) if isinstance(item, dict)]
+            state = {
+                **existing_state,
+                "status": existing_state.get("status") or ("ready" if existing_dbs and not existing_errors else "partial" if existing_dbs else "failed"),
+                "started_at": started_at,
+                "finished_at": finished_at,
+                "incremental": True,
+                "rebuilt_count": 0,
+                "skipped_reason": "目标 locus 中没有 nucleotide FASTA 需要重建",
+                "target_safe_names": sorted(target_safe_name_set),
+            }
+            (blast_dir / "blast_db.json").write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+            _report_progress(progress_callback, phase="building_blast", completed=0, total=0, message="变化 locus 不需要重建 nucleotide BLAST 库")
+            return state
         raise RuntimeError("没有可用于 BLAST 建库的 nucleotide allele FASTA")
 
     dbs: list[dict[str, Any]] = []
     errors: list[dict[str, str]] = []
     completed_count = 0
     worker_count = max(1, min(int(workers or 1), 6))
-    _report_progress(progress_callback, phase="building_blast", completed=0, total=len(jobs), message="正在重建 PubMLST BLAST 库")
+    _report_progress(
+        progress_callback,
+        phase="building_blast",
+        completed=0,
+        total=len(jobs),
+        message=f"正在重建 {len(jobs)} 个变化 locus 的 BLAST 库" if incremental_run else "正在重建 PubMLST BLAST 库",
+    )
     with ThreadPoolExecutor(max_workers=worker_count) as pool:
         future_map = {
             pool.submit(_build_single_locus_blast_db, job, makeblastdb, normalized_dir, db_dir): job
@@ -1250,7 +1327,7 @@ def build_pubmlst_blast_databases(
                 phase="building_blast",
                 completed=completed_count,
                 total=len(jobs),
-                message=f"已建库 {completed_count} / {len(jobs)} 个 locus",
+                message=f"已建库 {completed_count} / {len(jobs)} 个变化 locus" if incremental_run else f"已建库 {completed_count} / {len(jobs)} 个 locus",
                 db_count=len(dbs),
                 error_count=len(errors),
             )
@@ -1259,6 +1336,19 @@ def build_pubmlst_blast_databases(
                 raise PubmlstOperationCancelled("PubMLST BLAST 建库已终止")
 
     dbs.sort(key=lambda item: str(item.get("locus") or item.get("safe_name") or "").lower())
+    if incremental_run and isinstance(existing_state.get("dbs"), list):
+        rebuilt_safe_names = {str(item.get("safe_name") or "") for item in dbs}
+        existing_dbs = [
+            item for item in existing_state.get("dbs", [])
+            if isinstance(item, dict) and str(item.get("safe_name") or "") not in rebuilt_safe_names
+        ]
+        dbs = [*existing_dbs, *dbs]
+        dbs.sort(key=lambda item: str(item.get("locus") or item.get("safe_name") or "").lower())
+        previous_errors = [
+            item for item in existing_state.get("errors", [])
+            if isinstance(item, dict) and safe_filename(str(item.get("safe_name") or item.get("locus") or "")) not in target_safe_name_set
+        ]
+        errors = [*previous_errors, *errors]
     finished_at = datetime.now(timezone.utc).isoformat()
     sequence_count = sum(int(item.get("sequence_count") or 0) for item in dbs)
     state = {
@@ -1274,6 +1364,9 @@ def build_pubmlst_blast_databases(
         "error_count": len(errors),
         "errors": errors,
         "dbs": dbs,
+        "incremental": incremental_run,
+        "rebuilt_count": completed_count,
+        "target_safe_names": sorted(target_safe_name_set) if incremental_run else [],
     }
     (blast_dir / "blast_db.json").write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
     if not dbs:
@@ -1453,6 +1546,10 @@ def _load_update_checkpoint(root: Path, loci_urls: list[Any], *, authenticated: 
         return {}
     previous_total = int(checkpoint.get("total") or 0)
     if previous_total and previous_total != len(loci_urls):
+        return {}
+    expected_safe_names = sorted({safe_filename(_locus_id_from_url(str(item))) for item in loci_urls})
+    checkpoint_safe_names = checkpoint.get("target_safe_names")
+    if isinstance(checkpoint_safe_names, list) and sorted(str(item) for item in checkpoint_safe_names) != expected_safe_names:
         return {}
     return checkpoint
 

@@ -1117,8 +1117,19 @@ def create_app() -> Flask:
         payload = request.get_json(silent=True) or {}
         workers = int(payload.get("workers") or 6)
         try:
+            preview = preview_pubmlst_updates(workers=workers)
+            if not preview.get("requires_update"):
+                return jsonify({
+                    "status": "ok",
+                    "skipped": True,
+                    "message": "PubMLST 已是最新",
+                    **preview,
+                })
             pre_version = snapshot_pubmlst_version(operator=current_user()["username"], reason="pre-update", note="PubMLST 更新前自动保护")
-            result = update_pubmlst_alleles(workers=workers)
+            result = update_pubmlst_alleles(
+                workers=workers,
+                target_locus_urls=preview.get("changed_locus_urls"),
+            )
             post_version = snapshot_pubmlst_version(operator=current_user()["username"], reason="update", note="PubMLST 更新完成后快照", update_state=result)
         except RuntimeError as exc:
             raise ValidationError(str(exc)) from exc
@@ -1265,12 +1276,13 @@ def create_app() -> Flask:
                 phase="updating",
                 percent=0,
                 completed=0,
-                total=int(preview.get("locus_count") or 0),
+                total=int(preview.get("changed_count") or preview.get("locus_count") or 0),
                 message=f"发现 {preview.get('changed_count') or 0} 个 locus 有差异，开始同步 FASTA",
             )
             pre_version = snapshot_pubmlst_version(operator="system", reason="pre-update", note=f"PubMLST 任务 {job_id} 更新前自动保护")
             result = update_pubmlst_alleles(
                 workers=workers,
+                target_locus_urls=preview.get("changed_locus_urls") if preview.get("requires_update") else [],
                 progress_callback=lambda event: report_pubmlst_progress(job_id, event),
                 cancel_checker=lambda: pubmlst_job_control(job_id) == "cancel_requested",
             )
@@ -1282,8 +1294,8 @@ def create_app() -> Flask:
                 status="completed",
                 phase="completed",
                 percent=100,
-                completed=int(result.get("locus_count") or 0),
-                total=int(result.get("locus_count") or 0),
+                completed=int(result.get("synced_locus_count") or result.get("locus_count") or 0),
+                total=int(result.get("synced_locus_count") or result.get("locus_count") or 0),
                 message=f"PubMLST 更新完成，已同步 {result.get('updated_count') or 0} 个变化 locus",
                 result=result,
                 finished_at=utc_now_iso(),
