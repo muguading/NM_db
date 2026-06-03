@@ -79,6 +79,7 @@ const state = {
   restorePreview: null,
   pendingDeleteSample: null,
   pendingDeleteUser: null,
+  pendingAppConfirmResolve: null,
   editingManagedUser: null,
   dismissedDatabaseOperationKey: "",
 };
@@ -93,6 +94,11 @@ const FIXED_METADATA = {
 
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => Array.from(document.querySelectorAll(selector));
+
+function setText(id, value) {
+  const node = document.getElementById(id);
+  if (node) node.textContent = String(value ?? "");
+}
 
 document.addEventListener("DOMContentLoaded", async () => {
   state.geneNeighborhoodRuns = loadGeneNeighborhoodRuns();
@@ -581,6 +587,10 @@ function bindModals() {
   bindOpenClose(null, "database-sample-modal", ["close-database-sample-modal", "cancel-database-sample", "database-sample-backdrop"]);
   bindOpenClose(null, "database-delete-modal", ["close-database-delete-modal", "cancel-database-delete", "database-delete-backdrop"]);
   bindOpenClose(null, "user-delete-modal", ["close-user-delete-modal", "cancel-user-delete", "user-delete-backdrop"]);
+  ["close-app-confirm-modal", "cancel-app-confirm", "app-confirm-backdrop"].forEach((id) => {
+    $(`#${id}`)?.addEventListener("click", () => resolveAppConfirm(false));
+  });
+  $("#confirm-app-confirm")?.addEventListener("click", () => resolveAppConfirm(true));
   bindOpenClose(null, "database-analysis-result-modal", ["close-database-analysis-result-modal", "database-analysis-result-backdrop"]);
   bindOpenClose("open-user-management-modal", "user-management-modal", ["close-user-management-modal", "cancel-user-management-modal", "user-management-backdrop"], prepareCreateUserModal);
   bindOpenClose(null, "database-tree-modal", ["close-database-tree-modal", "cancel-database-tree", "database-tree-backdrop"]);
@@ -950,7 +960,13 @@ async function restorePubmlstSnapshot(versionId) {
     showToast("PubMLST 更新中，暂不能回退版本");
     return;
   }
-  if (!window.confirm(`确认回退 PubMLST 到版本 ${versionId}？当前状态会先自动保存为保护快照。`)) return;
+  if (!(await appConfirm({
+    title: "回退 PubMLST 版本",
+    message: "当前状态会先自动保存为保护快照。",
+    subject: versionId,
+    detail: "确认后将以该版本重建当前 PubMLST 资产。",
+    confirmText: "回退到此版本",
+  }))) return;
   const button = $(`[data-pubmlst-restore="${CSS.escape(versionId)}"]`);
   if (button) button.disabled = true;
   try {
@@ -971,7 +987,13 @@ async function deletePubmlstSnapshot(versionId) {
     showToast("PubMLST 更新中，暂不能删除版本");
     return;
   }
-  if (!window.confirm(`确认删除 PubMLST 版本 ${versionId}？当前库不会变化，但该版本记录会被移除。`)) return;
+  if (!(await appConfirm({
+    title: "删除 PubMLST 版本",
+    message: "当前库不会变化，但该版本记录会被移除。",
+    subject: versionId,
+    detail: "删除后无法从版本列表回到这条记录。",
+    confirmText: "删除版本",
+  }))) return;
   const button = $(`[data-pubmlst-delete="${CSS.escape(versionId)}"]`);
   if (button) button.disabled = true;
   try {
@@ -993,7 +1015,13 @@ async function deleteFoldedPubmlstSnapshots(versionIdsText) {
     showToast("PubMLST 更新中，暂不能删除版本");
     return;
   }
-  if (!window.confirm(`确认删除 ${versionIds.length} 个已折叠的重复 PubMLST 版本？`)) return;
+  if (!(await appConfirm({
+    title: "删除折叠重复版本",
+    message: "这些版本与相邻版本内容一致，只删除版本记录，不改变当前 PubMLST 库。",
+    subject: `${versionIds.length} 个重复 PubMLST 版本`,
+    detail: "确认后版本列表会变得更干净。",
+    confirmText: "删除折叠项",
+  }))) return;
   const button = $(`[data-pubmlst-delete-folded="${CSS.escape(versionIdsText)}"]`);
   if (button) button.disabled = true;
   try {
@@ -3438,11 +3466,17 @@ function filterGeneNeighborhoodRuns(runs) {
   });
 }
 
-function deleteGeneNeighborhoodRun(runId) {
+async function deleteGeneNeighborhoodRun(runId) {
   if (!runId) return;
   const run = state.geneNeighborhoodRuns.find((item) => item.id === runId);
   const label = run?.title || run?.centerGene || "该基因邻域结果";
-  if (!window.confirm(`删除 ${label}？此操作只删除本机保存的结果记录。`)) return;
+  if (!(await appConfirm({
+    title: "删除基因邻域结果",
+    message: "此操作只删除本机保存的结果记录。",
+    subject: label,
+    detail: "原始样本与当前数据库不会受影响。",
+    confirmText: "删除结果",
+  }))) return;
   state.geneNeighborhoodRuns = state.geneNeighborhoodRuns.filter((item) => item.id !== runId);
   if (state.geneNeighborhood === run?.result) {
     state.geneNeighborhood = null;
@@ -4294,7 +4328,13 @@ async function deleteTreeRun(treeId) {
   if (!treeId) return;
   const item = state.treeRuns.find((run) => run.tree_id === treeId);
   const label = item?.label || item?.tree_id || "该进化树结果";
-  if (!window.confirm(`删除 ${label}？此操作会删除服务器上的结果文件。`)) return;
+  if (!(await appConfirm({
+    title: "删除进化树结果",
+    message: "此操作会删除服务器上的结果文件。",
+    subject: label,
+    detail: "删除后需要重新生成才能再次查看。",
+    confirmText: "删除结果",
+  }))) return;
   await requestJson(`/api/database/tree-runs/${encodeURIComponent(treeId)}`, { method: "DELETE", body: {} });
   state.treeRuns = state.treeRuns.filter((run) => run.tree_id !== treeId);
   cacheTreeRuns(state.treeRuns);
@@ -7548,7 +7588,14 @@ async function applyAmrImport({ save = false } = {}) {
     return;
   }
   const message = `本次将新增 ${result.summary.add} 条、更新 ${result.summary.update} 条、跳过 ${result.summary.skip} 条。是否继续？`;
-  if (!window.confirm(message)) {
+  if (!(await appConfirm({
+    title: "应用导入预览",
+    message,
+    subject: "耐药位点导入",
+    detail: save ? "确认后会先合并草稿，并继续保存为新版本。" : "确认后会合并到当前草稿，保存版本前仍可继续编辑。",
+    confirmText: "继续导入",
+    tone: "warning",
+  }))) {
     renderKnowledge();
     return;
   }
@@ -7926,8 +7973,14 @@ function addAmrSiteDraftRow() {
   renderKnowledge();
 }
 
-function deleteAmrSiteDraftRow(ruleId) {
-  if (!window.confirm("确认删除这条耐药位点记录？删除后需要保存版本才会生效。")) return;
+async function deleteAmrSiteDraftRow(ruleId) {
+  if (!(await appConfirm({
+    title: "删除耐药位点记录",
+    message: "删除后需要保存版本才会生效。",
+    subject: "耐药位点草稿记录",
+    detail: "当前只是修改草稿，保存前仍可通过刷新状态重新载入已发布版本。",
+    confirmText: "删除记录",
+  }))) return;
   state.amrSiteDraftRows = state.amrSiteDraftRows.filter((item) => item.rule_id !== ruleId);
   if (state.amrEditingRuleId === ruleId) state.amrEditingRuleId = "";
   state.amrSiteDirty = true;
@@ -7950,7 +8003,14 @@ async function saveAmrSiteRules() {
     showToast(`来源 URL 格式可能不正确：${invalidSource.gene || invalidSource.rule_id}`);
     return;
   }
-  if (!window.confirm("保存后将生成新的耐药位点知识库版本，确认保存？")) return;
+  if (!(await appConfirm({
+    title: "保存耐药位点规则",
+    message: "保存后将生成新的耐药位点知识库版本。",
+    subject: "耐药突变位点知识库",
+    detail: "确认后会发布当前草稿，并写入版本历史。",
+    confirmText: "保存并生成版本",
+    tone: "warning",
+  }))) return;
   try {
     const result = await requestJson("/api/knowledge/amr-sites", {
       method: "PUT",
@@ -8547,6 +8607,45 @@ function openModal(modal) {
 function closeModal(modal) {
   modal?.classList.add("hidden");
   modal?.setAttribute("aria-hidden", "true");
+}
+
+function appConfirm({
+  kicker = "确认操作",
+  title = "确认操作",
+  message = "请确认后继续。",
+  subtitle = "将执行",
+  subject = "-",
+  detail = "请确认后继续。",
+  confirmText = "确认",
+  cancelText = "取消",
+  danger = true,
+  tone = "danger",
+} = {}) {
+  if (state.pendingAppConfirmResolve) resolveAppConfirm(false);
+  const modal = $("#app-confirm-modal");
+  const panel = $("#app-confirm-panel");
+  if (!modal || !panel) return Promise.resolve(false);
+  setText("app-confirm-kicker", kicker);
+  setText("app-confirm-title", title);
+  setText("app-confirm-message", message);
+  setText("app-confirm-subtitle", subtitle);
+  setText("app-confirm-subject", subject || title);
+  setText("app-confirm-detail", detail);
+  setText("confirm-app-confirm", confirmText);
+  setText("cancel-app-confirm", cancelText);
+  panel.classList.toggle("is-warning", tone === "warning");
+  $("#confirm-app-confirm")?.classList.toggle("danger", Boolean(danger));
+  openModal(modal);
+  return new Promise((resolve) => {
+    state.pendingAppConfirmResolve = resolve;
+  });
+}
+
+function resolveAppConfirm(confirmed) {
+  const resolve = state.pendingAppConfirmResolve;
+  state.pendingAppConfirmResolve = null;
+  closeModal($("#app-confirm-modal"));
+  if (resolve) resolve(Boolean(confirmed));
 }
 
 function showToast(message) {
