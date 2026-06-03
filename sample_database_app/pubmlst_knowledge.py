@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import re
 import shutil
@@ -20,6 +21,9 @@ BASE_URL = "https://rest.pubmlst.org/db/pubmlst_neisseria_seqdef"
 DEFAULT_ROOT = Path(__file__).resolve().parent / "data" / "pubmlst" / "neisseria_meningitidis_api"
 BLAST_DB_DIR_NAME = "allele_dbs"
 UPDATE_CHECKPOINT_NAME = "update_checkpoint.json"
+VERSION_DIR_NAME = "versions"
+VERSION_FILES_DIR_NAME = "files"
+SNAPSHOT_ITEMS = ("alleles", "blast", "loci.json", "manifest.jsonl", "summary.json", "update_status.json", UPDATE_CHECKPOINT_NAME)
 
 
 def build_pubmlst_overview(root: Path = DEFAULT_ROOT) -> dict[str, Any]:
@@ -55,6 +59,7 @@ def build_pubmlst_overview(root: Path = DEFAULT_ROOT) -> dict[str, Any]:
         "recent_updates": update_state.get("updated_loci", [])[:20] if isinstance(update_state.get("updated_loci"), list) else [],
         "last_update": update_state if update_state else {},
         "blast_db": blast_state,
+        "versions": list_pubmlst_versions(root),
     }
 
 
@@ -64,6 +69,266 @@ CancelChecker = Callable[[], bool]
 
 class PubmlstOperationCancelled(Exception):
     pass
+
+
+def list_pubmlst_versions(root: Path = DEFAULT_ROOT, *, limit: int = 20) -> list[dict[str, Any]]:
+    version_root = root.resolve() / VERSION_DIR_NAME
+    if not version_root.is_dir():
+        return []
+    versions: list[dict[str, Any]] = []
+    for meta_path in sorted(version_root.glob("*/version.json"), key=lambda item: item.stat().st_mtime, reverse=True):
+        try:
+            payload = _read_json(meta_path)
+            if payload:
+                versions.append(_public_pubmlst_version_payload(payload))
+        except Exception:
+            continue
+        if len(versions) >= limit:
+            break
+    return versions
+
+
+def snapshot_pubmlst_version(
+    root: Path = DEFAULT_ROOT,
+    *,
+    operator: str = "",
+    reason: str = "manual",
+    note: str = "",
+    update_state: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    root = root.resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    created_at = datetime.now(timezone.utc).isoformat()
+    label = f"pubmlst-{reason}-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S-%f')}"
+    version_root = root / VERSION_DIR_NAME
+    version_root.mkdir(parents=True, exist_ok=True)
+    snapshot_dir = version_root / label
+    temp_dir = version_root / f".{label}.tmp"
+    if temp_dir.exists():
+        shutil.rmtree(temp_dir)
+    temp_dir.mkdir(parents=True)
+    previous_version = _latest_pubmlst_version_metadata(root)
+    previous_manifest = _pubmlst_version_manifest(root, previous_version) if previous_version else {}
+    current_manifest = _collect_pubmlst_manifest(root)
+    changed_paths = sorted(
+        rel_path
+        for rel_path, current_meta in current_manifest.items()
+        if previous_manifest.get(rel_path, {}).get("sha256") != current_meta.get("sha256")
+    )
+    deleted_paths = sorted(set(previous_manifest) - set(current_manifest))
+    copied_items: list[str] = []
+    for rel_path in changed_paths:
+        source = root / rel_path
+        if not source.is_file():
+            continue
+        target = temp_dir / VERSION_FILES_DIR_NAME / rel_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+        copied_items.append(rel_path)
+    overview = build_pubmlst_overview(root)
+    payload = {
+        "version_id": label,
+        "version_label": label,
+        "storage_mode": "delta",
+        "schema_version": 1,
+        "base_version_id": str((previous_version or {}).get("version_id") or ""),
+        "reason": reason,
+        "note": note,
+        "operator": operator,
+        "created_at": created_at,
+        "source_database": "pubmlst_neisseria_seqdef",
+        "root": str(root),
+        "snapshot_dir": str(snapshot_dir),
+        "copied_items": copied_items,
+        "deleted_items": deleted_paths,
+        "manifest": current_manifest,
+        "changed_file_count": len(copied_items),
+        "deleted_file_count": len(deleted_paths),
+        "locus_count": int(overview.get("locus_count") or 0),
+        "total_alleles": int(overview.get("total_alleles") or 0),
+        "fasta_file_count": int(overview.get("fasta_file_count") or 0),
+        "last_downloaded_at": overview.get("last_downloaded_at") or "",
+        "update_summary": update_state or overview.get("last_update") or {},
+    }
+    (temp_dir / "version.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    if snapshot_dir.exists():
+        shutil.rmtree(snapshot_dir)
+    temp_dir.rename(snapshot_dir)
+    payload["snapshot_dir"] = str(snapshot_dir)
+    (snapshot_dir / "version.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return _public_pubmlst_version_payload(payload)
+
+
+def restore_pubmlst_version(root: Path = DEFAULT_ROOT, *, version_id: str, operator: str = "") -> dict[str, Any]:
+    root = root.resolve()
+    safe_id = str(version_id or "").strip()
+    if not safe_id or "/" in safe_id or "\\" in safe_id or safe_id.startswith("."):
+        raise ValueError("PubMLST 版本 ID 不合法")
+    version_root = root / VERSION_DIR_NAME
+    snapshot_dir = (version_root / safe_id).resolve()
+    if version_root.resolve() not in snapshot_dir.parents or not snapshot_dir.is_dir():
+        raise FileNotFoundError(f"PubMLST 版本不存在: {safe_id}")
+    metadata = _read_json(snapshot_dir / "version.json")
+    snapshot_pubmlst_version(root, operator=operator, reason="pre-rollback", note=f"回退到 {safe_id} 前自动保护")
+    materialized_dir = version_root / f".{safe_id}.restore.tmp"
+    if materialized_dir.exists():
+        shutil.rmtree(materialized_dir)
+    materialized_dir.mkdir(parents=True)
+    try:
+        _materialize_pubmlst_version(root, safe_id, materialized_dir)
+    except Exception:
+        shutil.rmtree(materialized_dir, ignore_errors=True)
+        raise
+    for name in SNAPSHOT_ITEMS:
+        target = root / name
+        if target.is_dir():
+            shutil.rmtree(target)
+        elif target.exists():
+            target.unlink()
+    for name in SNAPSHOT_ITEMS:
+        source = materialized_dir / name
+        target = root / name
+        if not source.exists():
+            continue
+        if source.is_dir():
+            shutil.copytree(source, target)
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+    shutil.rmtree(materialized_dir, ignore_errors=True)
+    restored_at = datetime.now(timezone.utc).isoformat()
+    restore_marker = {
+        "status": "restored",
+        "phase": "rollback",
+        "restored_version_id": safe_id,
+        "restored_at": restored_at,
+        "operator": operator,
+    }
+    (root / "update_status.json").write_text(json.dumps({**(_read_json(root / "update_status.json") or {}), **restore_marker}, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {
+        "status": "ok",
+        "restored_version": _public_pubmlst_version_payload(metadata) if metadata else {"version_id": safe_id, "version_label": safe_id},
+        "restored_at": restored_at,
+        "overview": build_pubmlst_overview(root),
+    }
+
+
+def _collect_pubmlst_manifest(source_root: Path) -> dict[str, dict[str, Any]]:
+    manifest: dict[str, dict[str, Any]] = {}
+    for name in SNAPSHOT_ITEMS:
+        source = source_root / name
+        if source.is_file():
+            manifest[name] = _pubmlst_file_meta(source)
+            continue
+        if not source.is_dir():
+            continue
+        for path in sorted(item for item in source.rglob("*") if item.is_file()):
+            rel_path = path.relative_to(source_root).as_posix()
+            manifest[rel_path] = _pubmlst_file_meta(path)
+    return manifest
+
+
+def _pubmlst_file_meta(path: Path) -> dict[str, Any]:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    stat = path.stat()
+    return {"sha256": digest.hexdigest(), "size": stat.st_size}
+
+
+def _pubmlst_version_manifest(root: Path, version: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+    if not version:
+        return {}
+    manifest = version.get("manifest")
+    if isinstance(manifest, dict):
+        return {
+            str(rel_path): meta
+            for rel_path, meta in manifest.items()
+            if isinstance(meta, dict) and str(rel_path).strip()
+        }
+    version_id = str(version.get("version_id") or "").strip()
+    if not version_id:
+        return {}
+    version_dir = root / VERSION_DIR_NAME / version_id
+    if not version_dir.is_dir():
+        return {}
+    return _collect_pubmlst_manifest(version_dir)
+
+
+def _latest_pubmlst_version_metadata(root: Path) -> dict[str, Any] | None:
+    version_root = root / VERSION_DIR_NAME
+    if not version_root.is_dir():
+        return None
+    for meta_path in sorted(version_root.glob("*/version.json"), key=lambda item: item.stat().st_mtime, reverse=True):
+        payload = _read_json(meta_path)
+        if payload:
+            return payload
+    return None
+
+
+def _public_pubmlst_version_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    public_payload = {
+        key: value
+        for key, value in payload.items()
+        if key not in {"manifest", "copied_items", "deleted_items"}
+    }
+    manifest = payload.get("manifest") if isinstance(payload.get("manifest"), dict) else {}
+    public_payload.setdefault("file_count", len(manifest))
+    public_payload.setdefault("changed_file_count", len(payload.get("copied_items") if isinstance(payload.get("copied_items"), list) else []))
+    public_payload.setdefault("deleted_file_count", len(payload.get("deleted_items") if isinstance(payload.get("deleted_items"), list) else []))
+    return public_payload
+
+
+def _materialize_pubmlst_version(root: Path, version_id: str, target_dir: Path) -> None:
+    version_root = root / VERSION_DIR_NAME
+    snapshot_dir = (version_root / version_id).resolve()
+    if version_root.resolve() not in snapshot_dir.parents or not snapshot_dir.is_dir():
+        raise FileNotFoundError(f"PubMLST 版本不存在: {version_id}")
+    metadata = _read_json(snapshot_dir / "version.json")
+    if metadata.get("storage_mode") != "delta":
+        _copy_pubmlst_snapshot_items(snapshot_dir, target_dir)
+        return
+
+    base_version_id = str(metadata.get("base_version_id") or "").strip()
+    if base_version_id:
+        _materialize_pubmlst_version(root, base_version_id, target_dir)
+
+    deleted_items = metadata.get("deleted_items") if isinstance(metadata.get("deleted_items"), list) else []
+    for rel_path in deleted_items:
+        target = target_dir / str(rel_path or "").strip()
+        if target.is_dir():
+            shutil.rmtree(target)
+        elif target.exists():
+            target.unlink()
+
+    files_dir = snapshot_dir / VERSION_FILES_DIR_NAME
+    copied_items = metadata.get("copied_items") if isinstance(metadata.get("copied_items"), list) else []
+    for rel_path in copied_items:
+        rel_text = str(rel_path or "").strip()
+        if not rel_text:
+            continue
+        source = files_dir / rel_text
+        target = target_dir / rel_text
+        if not source.is_file():
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+
+
+def _copy_pubmlst_snapshot_items(source_root: Path, target_root: Path) -> None:
+    for name in SNAPSHOT_ITEMS:
+        source = source_root / name
+        target = target_root / name
+        if not source.exists():
+            continue
+        if source.is_dir():
+            if target.exists():
+                shutil.rmtree(target)
+            shutil.copytree(source, target)
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
 
 
 def preview_pubmlst_updates(

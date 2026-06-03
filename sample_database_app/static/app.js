@@ -4896,6 +4896,8 @@ function sampleLogMatches(record, logItem) {
 }
 
 function releaseContainsSample(release, sampleKey) {
+  const sampleKeys = parseArray(release.snapshot_sample_keys_json);
+  if (sampleKeys.length) return sampleKeys.includes(sampleKey);
   const snapshot = parseArray(release.snapshot_json);
   return snapshot.some((item) => item?.sample_key === sampleKey);
 }
@@ -7277,12 +7279,14 @@ function renderSubmissionCard(item) {
   `;
 }
 
-function renderReleaseCard(item) {
+function renderReleaseCard(item, index = 0) {
+  const storageLabel = item.storage_mode === "delta" ? "增量差异" : "全量快照";
+  const sampleCount = Number(item.snapshot_count || 0);
   return `
-    <article class="database-review-card database-version-card">
+    <article class="database-review-card database-version-card ${index === 0 ? "is-latest" : ""}">
       <strong>${escapeHtml(item.version_label || "-")}</strong>
       <p>${escapeHtml(item.summary || "")}</p>
-      <div class="database-version-meta">${escapeHtml([item.operator, item.created_at].filter(Boolean).join(" · "))}</div>
+      <div class="database-version-meta">${escapeHtml([item.operator, item.created_at ? formatDateTime(item.created_at) : "", storageLabel, `${sampleCount} 条`].filter(Boolean).join(" · "))}</div>
       <div class="database-review-actions">
         <button class="database-action-button database-action-button-subtle" data-restore-release="${escapeAttr(item.release_id || "")}" type="button">查看回退影响</button>
       </div>

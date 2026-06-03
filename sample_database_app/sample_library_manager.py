@@ -963,7 +963,7 @@ class SampleLibraryManager:
     def list_release_versions(self, *, role: str, username: str, group_name: str) -> list[dict[str, Any]]:
         rows = self.store.list_sample_library_release_versions(scope="main", limit=40)
         if role == "admin":
-            return rows
+            return [self._enrich_release_version(row) for row in rows]
         return []
 
     def publish_release_version(
@@ -980,8 +980,9 @@ class SampleLibraryManager:
         normalized_label = str(version_label or "").strip() or self._default_release_label()
         current_snapshot = self._build_release_snapshot(scope="main")
         previous_release = next(iter(self.store.list_sample_library_release_versions(scope="main", limit=1)), None)
-        previous_snapshot = self._parse_release_snapshot(previous_release.get("snapshot_json") if previous_release else "[]")
+        previous_snapshot = self._resolve_release_snapshot(previous_release) if previous_release else []
         changes = self._compare_release_snapshots(previous_snapshot, current_snapshot)
+        delta_payload = self._build_release_delta_payload(previous_release, previous_snapshot, current_snapshot)
         summary = (
             "当前主数据库与上一版本完全一致，更新日志为空。"
             if changes["change_count"] <= 0
@@ -1000,7 +1001,7 @@ class SampleLibraryManager:
                 "updated_count": changes["updated_count"],
                 "deleted_count": changes["deleted_count"],
                 "changes_json": json.dumps(changes["changes"], ensure_ascii=False),
-                "snapshot_json": json.dumps(current_snapshot, ensure_ascii=False),
+                "snapshot_json": json.dumps(delta_payload, ensure_ascii=False),
                 "created_at": self._now(),
             }
         )
@@ -1025,6 +1026,8 @@ class SampleLibraryManager:
                         "added_count": changes["added_count"],
                         "updated_count": changes["updated_count"],
                         "deleted_count": changes["deleted_count"],
+                        "storage": delta_payload.get("storage"),
+                        "base_release_id": delta_payload.get("base_release_id", ""),
                     },
                     ensure_ascii=False,
                 ),
@@ -1047,7 +1050,7 @@ class SampleLibraryManager:
         if str(release.get("scope") or "main") != "main":
             raise ValueError("只能回退主数据库版本")
 
-        target_snapshot = self._parse_release_snapshot(release.get("snapshot_json"))
+        target_snapshot = self._resolve_release_snapshot(release)
         current_snapshot = self._build_release_snapshot(scope="main")
         changes = self._compare_release_snapshots(current_snapshot, target_snapshot)
         target_keys = {str(item.get("sample_key") or "").strip() for item in target_snapshot if str(item.get("sample_key") or "").strip()}
@@ -1108,7 +1111,7 @@ class SampleLibraryManager:
         release = self.store.get_sample_library_release_version(release_id)
         if str(release.get("scope") or "main") != "main":
             raise ValueError("只能预览主数据库版本回退")
-        target_snapshot = self._parse_release_snapshot(release.get("snapshot_json"))
+        target_snapshot = self._resolve_release_snapshot(release)
         current_snapshot = self._build_release_snapshot(scope="main")
         changes = self._compare_release_snapshots(current_snapshot, target_snapshot)
         return {
@@ -3097,6 +3100,113 @@ class SampleLibraryManager:
             if isinstance(item, dict):
                 normalized.append(self._normalize_release_record(item))
         return normalized
+
+    def _parse_release_snapshot_payload(self, raw_snapshot: str | None) -> Any:
+        try:
+            return json.loads(str(raw_snapshot or "[]") or "[]")
+        except Exception:
+            return []
+
+    def _enrich_release_version(self, release: dict[str, Any]) -> dict[str, Any]:
+        snapshot = self._resolve_release_snapshot(release)
+        sample_keys = [
+            str(item.get("sample_key") or "").strip()
+            for item in snapshot
+            if str(item.get("sample_key") or "").strip()
+        ]
+        payload = self._parse_release_snapshot_payload(release.get("snapshot_json"))
+        storage_mode = payload.get("storage") if isinstance(payload, dict) else "full"
+        return {
+            **release,
+            "storage_mode": storage_mode or "full",
+            "snapshot_count": len(snapshot),
+            "snapshot_sample_keys_json": json.dumps(sample_keys, ensure_ascii=False),
+        }
+
+    def _resolve_release_snapshot(self, release: dict[str, Any] | None) -> list[dict[str, Any]]:
+        if not release:
+            return []
+        payload = self._parse_release_snapshot_payload(release.get("snapshot_json"))
+        if isinstance(payload, list):
+            return self._parse_release_snapshot(release.get("snapshot_json"))
+        if not isinstance(payload, dict) or payload.get("storage") != "delta":
+            return []
+
+        base_snapshot = self._normalize_release_snapshot_items(payload.get("base_snapshot"))
+        base_release_id = str(payload.get("base_release_id") or "").strip()
+        if base_release_id:
+            try:
+                base_snapshot = self._resolve_release_snapshot(self.store.get_sample_library_release_version(base_release_id))
+            except Exception:
+                base_snapshot = []
+        return self._apply_release_delta_patch(base_snapshot, payload.get("patch") if isinstance(payload.get("patch"), dict) else {})
+
+    def _normalize_release_snapshot_items(self, items: Any) -> list[dict[str, Any]]:
+        if not isinstance(items, list):
+            return []
+        normalized: list[dict[str, Any]] = []
+        for item in items:
+            if isinstance(item, dict):
+                normalized.append(self._normalize_release_record(item))
+        normalized.sort(key=lambda item: (str(item.get("sample_name") or ""), str(item.get("sample_key") or "")))
+        return normalized
+
+    def _build_release_delta_payload(
+        self,
+        previous_release: dict[str, Any] | None,
+        previous_snapshot: list[dict[str, Any]],
+        current_snapshot: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        previous_map = {str(item.get("sample_key") or ""): item for item in previous_snapshot if str(item.get("sample_key") or "").strip()}
+        current_map = {str(item.get("sample_key") or ""): item for item in current_snapshot if str(item.get("sample_key") or "").strip()}
+        added_keys = sorted(set(current_map) - set(previous_map))
+        deleted_keys = sorted(set(previous_map) - set(current_map))
+        updated_keys = [
+            key
+            for key in sorted(set(current_map) & set(previous_map))
+            if current_map[key] != previous_map[key]
+        ]
+        patch = {
+            "added": [current_map[key] for key in added_keys],
+            "updated": [current_map[key] for key in updated_keys],
+            "deleted": deleted_keys,
+        }
+        payload: dict[str, Any] = {
+            "storage": "delta",
+            "schema_version": 1,
+            "base_release_id": str((previous_release or {}).get("release_id") or ""),
+            "patch": patch,
+        }
+        if not previous_release:
+            payload["base_snapshot"] = []
+        return payload
+
+    def _apply_release_delta_patch(self, base_snapshot: list[dict[str, Any]], patch: dict[str, Any]) -> list[dict[str, Any]]:
+        snapshot_map = {
+            str(item.get("sample_key") or ""): dict(item)
+            for item in base_snapshot
+            if str(item.get("sample_key") or "").strip()
+        }
+        deleted_items = patch.get("deleted") if isinstance(patch.get("deleted"), list) else []
+        added_items = patch.get("added") if isinstance(patch.get("added"), list) else []
+        updated_items = patch.get("updated") if isinstance(patch.get("updated"), list) else []
+        for sample_key in deleted_items:
+            snapshot_map.pop(str(sample_key or "").strip(), None)
+        for item in added_items:
+            if isinstance(item, dict):
+                normalized = self._normalize_release_record(item)
+                sample_key = str(normalized.get("sample_key") or "").strip()
+                if sample_key:
+                    snapshot_map[sample_key] = normalized
+        for item in updated_items:
+            if isinstance(item, dict):
+                normalized = self._normalize_release_record(item)
+                sample_key = str(normalized.get("sample_key") or "").strip()
+                if sample_key:
+                    snapshot_map[sample_key] = normalized
+        snapshot = list(snapshot_map.values())
+        snapshot.sort(key=lambda item: (str(item.get("sample_name") or ""), str(item.get("sample_key") or "")))
+        return snapshot
 
     def _compare_release_snapshots(
         self,
