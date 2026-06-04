@@ -819,16 +819,22 @@ function bindForms() {
 }
 
 async function loadAll() {
+  renderDatabaseLoading("正在连接样本主库", "首次进入会加载当前库区的样本、筛选视图和分析任务。");
+  await nextFrame();
   const user = await requestJson("/api/me");
   state.currentUser = user;
   renderUser(user);
-  await loadTemplates();
-  await loadUsers();
-  await loadResearchCohorts();
-  await loadRecords();
-  await loadLatestAnalysisJob();
-  await loadGovernance();
-  await loadKnowledge();
+  await Promise.all([
+    loadTemplates(),
+    loadUsers(),
+    loadResearchCohorts(),
+    loadRecords({ showLoading: false }),
+  ]);
+  await Promise.all([
+    loadLatestAnalysisJob(),
+    loadGovernance(),
+    loadKnowledge(),
+  ]);
 }
 
 async function loadUsers() {
@@ -851,6 +857,14 @@ async function loadTemplates() {
 
 async function loadRecords(options = {}) {
   const scrollSnapshot = options.preserveScroll ? { x: window.scrollX, y: window.scrollY } : null;
+  const shouldShowLoading = options.showLoading !== false && !options.preserveScroll;
+  if (shouldShowLoading) {
+    renderDatabaseLoading(
+      state.scope === "main" ? "正在加载主数据库" : "正在加载个人数据库",
+      "正在读取样本主档、FASTA 分析摘要和可见权限。",
+    );
+    await nextFrame();
+  }
   const data = await requestJson(`/api/database/samples?scope=${encodeURIComponent(state.scope)}`);
   state.records = data.items || [];
   const availableKeys = new Set(state.records.map((item) => item.sample_key));
@@ -860,6 +874,64 @@ async function loadRecords(options = {}) {
   renderReport();
   if (scrollSnapshot) {
     window.scrollTo(scrollSnapshot.x, scrollSnapshot.y);
+  }
+}
+
+function nextFrame() {
+  return new Promise((resolve) => window.requestAnimationFrame(() => resolve()));
+}
+
+function renderDatabaseLoading(title = "正在加载样本数据库", message = "正在读取样本主档和分析摘要。") {
+  renderCohortViews();
+  const container = $("#database-list");
+  if (container) {
+    container.innerHTML = `
+      <section class="database-loading-card" aria-live="polite" aria-busy="true">
+        <div class="database-loading-copy">
+          <span>LOADING</span>
+          <strong>${escapeHtml(title)}</strong>
+          <p>${escapeHtml(message)}</p>
+        </div>
+        <div class="database-loading-rail" aria-hidden="true"><i></i></div>
+        <div class="database-loading-table" aria-hidden="true">
+          ${Array.from({ length: 6 }).map((_, index) => `
+            <div class="database-loading-row" style="--row-index: ${index}">
+              <b></b><span></span><span></span><span></span><em></em>
+            </div>
+          `).join("")}
+        </div>
+      </section>
+    `;
+  }
+  renderStatsLoading();
+}
+
+function renderStatsLoading() {
+  const brief = $("#database-surveillance-brief");
+  if (brief) {
+    brief.innerHTML = `
+      <article class="database-loading-stat">
+        <span>当前范围</span>
+        <strong>${state.scope === "main" ? "主数据库" : "个人数据库"}</strong>
+        <p>正在汇总样本记录</p>
+      </article>
+    `;
+  }
+  const kpis = $("#database-surveillance-kpis");
+  if (kpis) {
+    kpis.innerHTML = Array.from({ length: 4 }).map(() => `
+      <article class="database-loading-stat is-skeleton"><span></span><strong></strong></article>
+    `).join("");
+  }
+  const monitor = $("#database-monitor-content");
+  if (monitor) {
+    monitor.innerHTML = `
+      <article class="database-report-card database-report-card-wide database-loading-report" aria-busy="true">
+        <span>REPORT</span>
+        <strong>正在准备数据库治理视图</strong>
+        <p>样本加载完成后会生成分型、耐药和队列质量概览。</p>
+      </article>
+    `;
   }
 }
 

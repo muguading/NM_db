@@ -12395,6 +12395,150 @@ button:active {
   overflow: hidden;
 }
 
+.database-loading-card {
+  display: grid;
+  gap: 18px;
+  padding: 18px;
+  border: 1px solid rgba(62, 84, 111, 0.14);
+  border-radius: 8px;
+  background:
+    linear-gradient(90deg, rgba(229, 237, 247, 0.78), rgba(255, 255, 255, 0) 42%),
+    rgba(248, 251, 254, 0.96);
+  box-shadow: 0 14px 34px rgba(42, 59, 88, 0.07);
+}
+
+.database-loading-copy {
+  display: grid;
+  gap: 6px;
+}
+
+.database-loading-copy span,
+.database-loading-report > span {
+  color: var(--muted);
+  font-size: 0.68rem;
+  font-weight: 900;
+  letter-spacing: 0.12em;
+}
+
+.database-loading-copy strong,
+.database-loading-report > strong {
+  color: var(--ink);
+  font-size: 1rem;
+}
+
+.database-loading-copy p,
+.database-loading-report > p {
+  margin: 0;
+  color: var(--ink-soft);
+  line-height: 1.6;
+}
+
+.database-loading-rail {
+  position: relative;
+  height: 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(217, 226, 239, 0.92);
+}
+
+.database-loading-rail i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 34%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, rgba(72, 112, 164, 0.44), rgba(72, 112, 164, 0.82));
+  animation: database-loading-rail 1.25s ease-in-out infinite;
+}
+
+.database-loading-table {
+  display: grid;
+  gap: 8px;
+}
+
+.database-loading-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 1.4fr) minmax(90px, 1fr) minmax(90px, 1fr) minmax(90px, 1fr) 76px;
+  gap: 12px;
+  align-items: center;
+  min-height: 42px;
+  padding: 8px 10px;
+  border: 1px solid rgba(62, 84, 111, 0.08);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.72);
+}
+
+.database-loading-row b,
+.database-loading-row span,
+.database-loading-row em,
+.database-loading-stat.is-skeleton span,
+.database-loading-stat.is-skeleton strong {
+  display: block;
+  height: 12px;
+  border-radius: 999px;
+  background:
+    linear-gradient(90deg, rgba(216, 225, 238, 0.78), rgba(243, 247, 252, 0.96), rgba(216, 225, 238, 0.78));
+  background-size: 220% 100%;
+  animation: database-loading-shimmer 1.45s ease-in-out infinite;
+  animation-delay: calc(var(--row-index, 0) * 70ms);
+}
+
+.database-loading-row b {
+  width: 82%;
+  height: 14px;
+}
+
+.database-loading-row span:nth-child(2) {
+  width: 64%;
+}
+
+.database-loading-row span:nth-child(3) {
+  width: 72%;
+}
+
+.database-loading-row span:nth-child(4) {
+  width: 58%;
+}
+
+.database-loading-row em {
+  width: 100%;
+}
+
+.database-loading-stat.is-skeleton {
+  gap: 10px;
+}
+
+.database-loading-stat.is-skeleton span {
+  width: 68px;
+}
+
+.database-loading-stat.is-skeleton strong {
+  width: 44px;
+  height: 22px;
+}
+
+.database-loading-report {
+  min-height: 132px;
+}
+
+@keyframes database-loading-rail {
+  0% {
+    transform: translateX(-105%);
+  }
+  55%,
+  100% {
+    transform: translateX(305%);
+  }
+}
+
+@keyframes database-loading-shimmer {
+  0% {
+    background-position: 120% 0;
+  }
+  100% {
+    background-position: -120% 0;
+  }
+}
+
 .batch-import-runs-panel {
   margin-bottom: 10px;
 }

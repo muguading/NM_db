@@ -935,7 +935,12 @@ class SampleLibraryManager:
 
     def list_visible(self, *, scope: str, role: str, username: str, group_name: str) -> list[dict[str, Any]]:
         rows = self.store.list_sample_library_by_scope(scope)
-        return [self._enrich_record_permissions(row, role=role, username=username, group_name=group_name) for row in rows if self._can_view_record(row, role=role, username=username, group_name=group_name)]
+        metadata_templates = self.list_metadata_templates()
+        return [
+            self._enrich_record_permissions(row, role=role, username=username, group_name=group_name, list_view=True, metadata_templates=metadata_templates)
+            for row in rows
+            if self._can_view_record(row, role=role, username=username, group_name=group_name)
+        ]
 
     def get_visible(self, sample_key: str, *, role: str, username: str, group_name: str) -> dict[str, Any]:
         record = self.store.get_sample_library_record(sample_key)
@@ -2925,15 +2930,27 @@ class SampleLibraryManager:
     def _can_delete_record(self, record: dict[str, Any], *, role: str, username: str) -> bool:
         return self._can_edit_record(record, role=role, username=username)
 
-    def _enrich_record_permissions(self, record: dict[str, Any], *, role: str, username: str, group_name: str) -> dict[str, Any]:
+    def _enrich_record_permissions(
+        self,
+        record: dict[str, Any],
+        *,
+        role: str,
+        username: str,
+        group_name: str,
+        list_view: bool = False,
+        metadata_templates: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
         record = self._apply_demo_sample_metadata(record)
         scope = str(record.get("library_scope") or "main")
         owner = str(record.get("owner") or "")
         can_submit_to_main = scope == "personal" and (owner == username or role == "admin")
         pending_submission = self.store.find_pending_submission_for_sample(record["sample_key"]) if can_submit_to_main else None
-        metadata_completion = self._build_metadata_completion(record.get("custom_metadata_json"))
+        metadata_completion = self._build_metadata_completion(record.get("custom_metadata_json"), metadata_templates=metadata_templates)
+        payload = dict(record)
+        if list_view:
+            payload["custom_metadata_json"] = self._compact_list_metadata(record.get("custom_metadata_json"))
         return {
-            **record,
+            **payload,
             "can_edit": self._can_edit_record(record, role=role, username=username),
             "can_delete": self._can_delete_record(record, role=role, username=username),
             "can_submit_to_main": can_submit_to_main,
@@ -2942,10 +2959,33 @@ class SampleLibraryManager:
             **metadata_completion,
         }
 
-    def _build_metadata_completion(self, raw_metadata_json: object) -> dict[str, Any]:
+    def _compact_list_metadata(self, raw_metadata_json: object) -> str:
+        list_keys = {
+            "analysis_status",
+            "analysis_time",
+            "analysis_output_dir",
+            "analysis_log_path",
+            "case_id",
+            "ward_department",
+            "surveillance_source",
+            "suspected_syndrome",
+            "sampling_site",
+        }
+        compact_items: list[dict[str, Any]] = []
+        for item in _parse_metadata_items(raw_metadata_json):
+            key = str(item.get("key") or "").strip()
+            if key not in list_keys:
+                continue
+            value = item.get("value")
+            if isinstance(value, (list, dict)) and key.startswith("analysis_"):
+                continue
+            compact_items.append(item)
+        return json.dumps(compact_items, ensure_ascii=False)
+
+    def _build_metadata_completion(self, raw_metadata_json: object, metadata_templates: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         template_map = {
             str(item.get("key") or "").strip(): item
-            for item in self.list_metadata_templates()
+            for item in (metadata_templates if metadata_templates is not None else self.list_metadata_templates())
             if str(item.get("key") or "").strip()
         }
         items = {
