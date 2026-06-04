@@ -96,6 +96,8 @@ const FIXED_METADATA = {
   suspected_syndrome: FIXED_SUSPECTED_SYNDROME,
 };
 const DATABASE_TABLE_PAGE_SIZE = 200;
+const DISMISSED_DATABASE_OPERATION_STORAGE_KEY = "sampleDatabaseDismissedOperationKey";
+const DISMISSED_TASK_CENTER_STORAGE_KEY = "sampleDatabaseDismissedTaskCenterKey";
 
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => Array.from(document.querySelectorAll(selector));
@@ -4606,11 +4608,13 @@ function renderTaskCenterCard(job) {
   const pendingAction = state.analysisJobControlPending;
   const isControlPending = Boolean(pendingAction);
   const dismissKey = buildTaskCenterKey(job);
+  state.dismissedTaskCenterKey = readStoredDismissedKey(DISMISSED_TASK_CENTER_STORAGE_KEY);
   if (!isActive && state.dismissedTaskCenterKey === dismissKey) {
     return "";
   }
   if (isActive) {
     state.dismissedTaskCenterKey = "";
+    clearStoredDismissedKey(DISMISSED_TASK_CENTER_STORAGE_KEY);
   }
   const tone = job.status === "failed" || failed ? "queue-progress-danger" : isPaused ? "queue-progress-paused" : isActive ? "" : "queue-progress-success";
   const statusTitle = isPaused ? "FASTA 批量分析已暂停" : isStopping ? "FASTA 批量分析停止中" : isActive ? "FASTA 批量分析进行中" : "FASTA 批量分析已结束";
@@ -8609,6 +8613,7 @@ function renderOperationResult(title, message, details, actions) {
   const target = $("#database-operation-result");
   if (!target) return;
   const dismissKey = buildDatabaseOperationKey(title, message, details);
+  state.dismissedDatabaseOperationKey = readStoredDismissedKey(DISMISSED_DATABASE_OPERATION_STORAGE_KEY);
   if (state.dismissedDatabaseOperationKey === dismissKey) {
     clearDatabaseOperationResult({ preserveDismissedKey: true });
     return;
@@ -8642,6 +8647,7 @@ function renderOperationError(title, message) {
   const target = $("#database-operation-result");
   if (!target) return;
   state.dismissedDatabaseOperationKey = "";
+  clearStoredDismissedKey(DISMISSED_DATABASE_OPERATION_STORAGE_KEY);
   target.className = "operation-result-card operation-result-error";
   target.dataset.operationKey = buildDatabaseOperationKey(title, message, []);
   target.innerHTML = `
@@ -8667,25 +8673,41 @@ function dismissDatabaseOperationResult() {
   const target = $("#database-operation-result");
   if (!target || target.classList.contains("hidden")) return;
   state.dismissedDatabaseOperationKey = target.dataset.operationKey || "";
+  storeDismissedKey(DISMISSED_DATABASE_OPERATION_STORAGE_KEY, state.dismissedDatabaseOperationKey);
   clearDatabaseOperationResult({ preserveDismissedKey: true });
 }
 
 function buildTaskCenterKey(job) {
-  return JSON.stringify({
-    jobId: job?.job_id || "",
-    status: job?.status || "",
-    completed: Number(job?.completed || 0),
-    total: Number(job?.total || 0),
-    failed: Number(job?.failed || 0),
-    message: job?.message || "",
-  });
+  return String(job?.job_id || "");
 }
 
 function dismissTaskCenterCard() {
   const target = $(".database-task-center-card");
   if (!target) return;
   state.dismissedTaskCenterKey = target.dataset.taskCenterKey || "";
+  storeDismissedKey(DISMISSED_TASK_CENTER_STORAGE_KEY, state.dismissedTaskCenterKey);
   target.remove();
+}
+
+function readStoredDismissedKey(storageKey) {
+  try {
+    return localStorage.getItem(storageKey) || "";
+  } catch {
+    return "";
+  }
+}
+
+function storeDismissedKey(storageKey, value) {
+  if (!value) return;
+  try {
+    localStorage.setItem(storageKey, value);
+  } catch {}
+}
+
+function clearStoredDismissedKey(storageKey) {
+  try {
+    localStorage.removeItem(storageKey);
+  } catch {}
 }
 
 function renderKnowledgeOperationResult(title, message, details, progress) {
