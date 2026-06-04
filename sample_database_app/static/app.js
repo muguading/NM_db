@@ -18,6 +18,7 @@ const state = {
   sortDirection: "desc",
   columnFilters: {},
   activeColumnFilter: "",
+  tablePage: 1,
   logActionFilter: "",
   logTimeFilter: "",
   logSearch: "",
@@ -94,6 +95,7 @@ const FIXED_SUSPECTED_SYNDROME = "脑膜炎/脑膜脑炎";
 const FIXED_METADATA = {
   suspected_syndrome: FIXED_SUSPECTED_SYNDROME,
 };
+const DATABASE_TABLE_PAGE_SIZE = 200;
 
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => Array.from(document.querySelectorAll(selector));
@@ -224,6 +226,7 @@ function bindDatabasePanel() {
   $$(".database-library-tab").forEach((button) => {
     button.addEventListener("click", async () => {
       state.scope = button.dataset.databaseLibrary || "main";
+      resetDatabaseTableWindow();
       $$(".database-library-tab").forEach((item) => item.classList.toggle("active", item === button));
       await loadResearchCohorts();
       await loadRecords();
@@ -233,11 +236,13 @@ function bindDatabasePanel() {
 
   bindComposedInput($("#database-search"), (input) => {
     state.search = input.value.trim().toLowerCase();
+    resetDatabaseTableWindow();
     renderRecords();
   });
 
   $("#database-archive-filter-select")?.addEventListener("change", (event) => {
     state.archiveFilter = event.target.value;
+    resetDatabaseTableWindow();
     renderRecords();
   });
 
@@ -245,6 +250,7 @@ function bindDatabasePanel() {
     state.search = "";
     state.archiveFilter = "";
     state.columnFilters = {};
+    resetDatabaseTableWindow();
     $("#database-search").value = "";
     $("#database-archive-filter-select").value = "";
     renderRecords();
@@ -1507,6 +1513,12 @@ function hasFastaAnalysis(record) {
 function renderRecords() {
   const records = filteredRecords();
   state.currentVisibleRecords = records;
+  const totalPages = Math.max(1, Math.ceil(records.length / DATABASE_TABLE_PAGE_SIZE));
+  if (!Number.isFinite(Number(state.tablePage)) || Number(state.tablePage) < 1) state.tablePage = 1;
+  if (state.tablePage > totalPages) state.tablePage = totalPages;
+  const pageStart = (state.tablePage - 1) * DATABASE_TABLE_PAGE_SIZE;
+  const renderedRecords = records.slice(pageStart, pageStart + DATABASE_TABLE_PAGE_SIZE);
+  const paged = records.length > DATABASE_TABLE_PAGE_SIZE;
   renderCohortViews();
   updateDatabaseClearFiltersButton();
   const container = $("#database-list");
@@ -1535,6 +1547,7 @@ function renderRecords() {
         <div class="database-table-statebar-main">
           <span class="queue-table-state-pill">${state.scope === "main" ? "主数据库" : "个人数据库"}</span>
           <span class="queue-table-state-pill">显示 ${records.length} / ${state.records.length} 条</span>
+          ${paged ? `<span class="queue-table-state-pill">第 ${state.tablePage} / ${totalPages} 页 · 本页 ${renderedRecords.length} 条</span>` : ""}
           <span class="queue-table-state-pill">排序：${escapeHtml(sortLabel())}</span>
           ${selectedTotalCount ? `<span class="queue-table-state-pill is-selected">已选 ${selectedTotalCount} 条${selectedVisibleCount !== selectedTotalCount ? ` · 当前筛选内 ${selectedVisibleCount} 条` : ""}</span>` : ""}
         </div>
@@ -1567,10 +1580,11 @@ function renderRecords() {
             </tr>
           </thead>
           <tbody>
-            ${records.length ? records.map(renderRecordRow).join("") : renderDatabaseEmptyRow(activeFilters.length)}
+            ${renderedRecords.length ? renderedRecords.map(renderRecordRow).join("") : renderDatabaseEmptyRow(activeFilters.length)}
           </tbody>
         </table>
       </div>
+      ${paged ? renderDatabasePager(state.tablePage, totalPages, records.length) : ""}
       ${activeFilters.length ? renderActiveFilterStrip(activeFilters) : ""}
     </div>
   `;
@@ -1598,6 +1612,11 @@ function renderRecords() {
     state.selectedSampleKeys.clear();
     renderRecords();
   });
+  container.querySelectorAll("[data-database-page]").forEach((button) => button.addEventListener("click", () => {
+    const nextPage = Number(button.dataset.databasePage || state.tablePage);
+    state.tablePage = Math.max(1, Math.min(totalPages, nextPage));
+    renderRecords();
+  }));
   container.querySelectorAll("[data-clear-table-filter]").forEach((button) => {
     button.addEventListener("click", () => clearTableFilter(button.dataset.clearTableFilter, button.dataset.filterKey));
   });
@@ -1610,6 +1629,7 @@ function renderRecords() {
         state.sortKey = key;
         state.sortDirection = "asc";
       }
+      resetDatabaseTableWindow();
       renderRecords();
     });
   });
@@ -1646,6 +1666,7 @@ function renderRecords() {
       }
       state.focusColumnFilter = key;
       state.activeColumnFilter = key;
+      resetDatabaseTableWindow();
       renderRecords();
     });
   });
@@ -2018,6 +2039,23 @@ function renderDatabaseEmptyRow(hasFilters) {
   `;
 }
 
+function renderDatabasePager(page, totalPages, totalCount) {
+  return `
+    <div class="database-table-pager">
+      <span>共 ${totalCount} 条，每页 ${DATABASE_TABLE_PAGE_SIZE} 条。筛选、排序和批量选择仍按全部匹配样本计算。</span>
+      <div class="database-table-pager-actions">
+        <button class="database-action-button database-action-button-subtle" type="button" data-database-page="${page - 1}" ${page <= 1 ? "disabled" : ""}>上一页</button>
+        <strong>${page} / ${totalPages}</strong>
+        <button class="database-action-button database-action-button-subtle" type="button" data-database-page="${page + 1}" ${page >= totalPages ? "disabled" : ""}>下一页</button>
+      </div>
+    </div>
+  `;
+}
+
+function resetDatabaseTableWindow() {
+  state.tablePage = 1;
+}
+
 function renderActiveFilterStrip(filters) {
   return `
     <div class="database-active-filter-strip" aria-label="当前筛选条件">
@@ -2065,6 +2103,7 @@ function clearTableFilter(type, key) {
     state.columnFilters = {};
     state.activeColumnFilter = "";
   }
+  resetDatabaseTableWindow();
   renderRecords();
 }
 

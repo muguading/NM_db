@@ -23799,6 +23799,36 @@ pre {
   display: flex;
 }
 
+.database-table-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px;
+  border-top: 1px solid rgba(15, 23, 42, 0.08);
+  background: #f8fafc;
+  color: #64748b;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.database-table-pager-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.database-table-pager-actions strong {
+  color: #334155;
+  font-size: 13px;
+  min-width: 72px;
+  text-align: center;
+}
+
+.database-table-pager .database-action-button {
+  flex: 0 0 auto;
+}
+
 .database-table {
   min-width: 1240px;
 }
