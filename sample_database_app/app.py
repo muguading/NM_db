@@ -71,6 +71,8 @@ def create_app() -> Flask:
     app.config["MAX_CONTENT_LENGTH"] = 256 * 1024 * 1024
     analysis_jobs: dict[str, dict[str, Any]] = {}
     analysis_jobs_lock = threading.Lock()
+    analysis_preview_jobs: dict[str, dict[str, Any]] = {}
+    analysis_preview_jobs_lock = threading.Lock()
     tree_jobs: dict[str, dict[str, Any]] = {}
     tree_jobs_lock = threading.Lock()
     pubmlst_jobs: dict[str, dict[str, Any]] = {}
@@ -587,15 +589,51 @@ def create_app() -> Flask:
         ensure_session()
         payload = request.get_json(force=True) or {}
         sample_keys = [str(item or "").strip() for item in payload.get("sample_keys") or []]
-        try:
-            result = manager.preview_batch_fasta_analysis(
-                sample_keys,
-                **current_acl(),
-                skip_serotype=bool(payload.get("skip_serotype") or False),
-            )
-        except (PermissionError, ValueError) as exc:
-            raise ValidationError(str(exc)) from exc
-        return jsonify(result)
+        sample_keys = list(dict.fromkeys([item for item in sample_keys if item]))
+        if not sample_keys:
+            raise ValidationError("请先选择至少一个可分析样本")
+        acl = current_acl()
+        now = utc_now_iso()
+        job_id = uuid.uuid4().hex
+        job = {
+            "job_id": job_id,
+            "status": "queued",
+            "owner": session["username"],
+            "group_name": session["group_name"],
+            "role": session["role"],
+            "total": len(sample_keys),
+            "completed": 0,
+            "current_sample_key": "",
+            "current_sample_name": "",
+            "message": "等待开始预检",
+            "result": None,
+            "items": [
+                {
+                    "sample_key": sample_key,
+                    "sample_name": sample_key,
+                    "status": "queued",
+                    "decision": "",
+                    "reason": "",
+                }
+                for sample_key in sample_keys
+            ],
+            "created_at": now,
+            "updated_at": now,
+            "completed_at": "",
+        }
+        with analysis_preview_jobs_lock:
+            analysis_preview_jobs[job_id] = job
+        threading.Thread(
+            target=run_analysis_preview_job,
+            args=(job_id, sample_keys, acl, bool(payload.get("skip_serotype") or False)),
+            daemon=True,
+        ).start()
+        return jsonify(copy_analysis_preview_job(job_id))
+
+    @app.get("/api/database/analysis-jobs/preview/<job_id>")
+    def get_analysis_preview_job(job_id: str):
+        ensure_session()
+        return jsonify(copy_analysis_preview_job(job_id))
 
     @app.post("/api/database/analysis-jobs")
     def create_analysis_job():
@@ -1343,6 +1381,118 @@ def create_app() -> Flask:
                     item.update(updates)
                     break
             job["updated_at"] = utc_now_iso()
+
+    def copy_analysis_preview_job(job_id: str) -> dict[str, Any]:
+        with analysis_preview_jobs_lock:
+            if job_id not in analysis_preview_jobs:
+                raise KeyError(f"批量预检任务不存在: {job_id}")
+            job = dict(analysis_preview_jobs[job_id])
+            job["items"] = [dict(item) for item in analysis_preview_jobs[job_id].get("items") or []]
+            if isinstance(analysis_preview_jobs[job_id].get("result"), dict):
+                job["result"] = dict(analysis_preview_jobs[job_id]["result"])
+                job["result"]["items"] = [dict(item) for item in analysis_preview_jobs[job_id]["result"].get("items") or []]
+            return job
+
+    def update_analysis_preview_job(job_id: str, **updates: Any) -> None:
+        with analysis_preview_jobs_lock:
+            if job_id not in analysis_preview_jobs:
+                return
+            analysis_preview_jobs[job_id].update(updates)
+            analysis_preview_jobs[job_id]["updated_at"] = utc_now_iso()
+
+    def update_analysis_preview_job_item(job_id: str, sample_key: str, **updates: Any) -> None:
+        with analysis_preview_jobs_lock:
+            job = analysis_preview_jobs.get(job_id)
+            if not job:
+                return
+            for item in job.get("items") or []:
+                if item.get("sample_key") == sample_key:
+                    item.update(updates)
+                    break
+            job["updated_at"] = utc_now_iso()
+
+    def build_batch_preview_result(items: list[dict[str, Any]]) -> dict[str, Any]:
+        skip_items = [item for item in items if item.get("decision") == "skip"]
+        partial_items = [item for item in items if item.get("decision") == "partial"]
+        run_items = [item for item in items if item.get("decision") == "run"]
+        blocked_items = [item for item in items if item.get("decision") == "blocked"]
+        if blocked_items:
+            decision = "blocked"
+            reason = f"{len(blocked_items)} 个样本暂时不能分析，请先处理 FASTA 路径或权限问题"
+        elif run_items:
+            decision = "confirm"
+            reason = f"{len(run_items)} 个样本需要重新运行 pipeline，{len(partial_items)} 个样本只需局部刷新，{len(skip_items)} 个样本预计可跳过"
+        elif partial_items:
+            decision = "confirm"
+            reason = f"{len(partial_items)} 个样本只需局部刷新，{len(skip_items)} 个样本预计可跳过"
+        else:
+            decision = "skip"
+            reason = "所选样本均已有可复用分析结果，启动后将快速跳过重复分析"
+        return {
+            "decision": decision,
+            "total": len(items),
+            "will_skip_count": len(skip_items),
+            "will_partial_count": len(partial_items),
+            "will_run_count": len(run_items),
+            "blocked_count": len(blocked_items),
+            "requires_confirmation": not blocked_items,
+            "reason": reason,
+            "items": items,
+        }
+
+    def run_analysis_preview_job(job_id: str, sample_keys: list[str], acl: dict[str, str], skip_serotype: bool) -> None:
+        update_analysis_preview_job(job_id, status="running", message="正在核对 FASTA、pipeline、PubMLST 索引和已有结果")
+        completed = 0
+        preview_items: list[dict[str, Any]] = []
+        for sample_key in sample_keys:
+            try:
+                record = manager.get_visible(sample_key, **acl)
+                sample_name = str(record.get("sample_name") or sample_key)
+                update_analysis_preview_job(
+                    job_id,
+                    status="running",
+                    current_sample_key=sample_key,
+                    current_sample_name=sample_name,
+                    message=f"正在预检 {sample_name}",
+                )
+                update_analysis_preview_job_item(job_id, sample_key, status="running", sample_name=sample_name, reason="")
+                preview = manager.preview_fasta_analysis(
+                    sample_key,
+                    **acl,
+                    skip_serotype=skip_serotype,
+                )
+            except Exception as exc:
+                preview = {
+                    "sample_key": sample_key,
+                    "sample_name": sample_key,
+                    "decision": "blocked",
+                    "will_skip": False,
+                    "will_run": False,
+                    "reason": str(exc),
+                    "details": [],
+                }
+            preview_items.append(preview)
+            completed += 1
+            update_analysis_preview_job_item(
+                job_id,
+                sample_key,
+                status="completed",
+                sample_name=preview.get("sample_name") or sample_key,
+                decision=preview.get("decision") or "",
+                reason=preview.get("reason") or "",
+            )
+            update_analysis_preview_job(job_id, completed=completed)
+        result = build_batch_preview_result(preview_items)
+        update_analysis_preview_job(
+            job_id,
+            status="completed",
+            completed=completed,
+            current_sample_key="",
+            current_sample_name="",
+            message="批量预检完成，等待用户确认",
+            result=result,
+            completed_at=utc_now_iso(),
+        )
 
     def analysis_job_control(job_id: str) -> str:
         with analysis_jobs_lock:

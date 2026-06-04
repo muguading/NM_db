@@ -1757,6 +1757,22 @@ body {
   gap: 14px;
 }
 
+.database-batch-precheck-card {
+  gap: 14px;
+}
+
+.database-batch-precheck-progress {
+  display: grid;
+  gap: 10px;
+}
+
+.database-batch-precheck-progress p {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 0.84rem;
+  line-height: 1.55;
+}
+
 .database-batch-preview-metrics article {
   border-radius: 8px;
 }

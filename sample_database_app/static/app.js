@@ -47,6 +47,8 @@ const state = {
   selectedSampleKeys: new Set(),
   batchAnalyzing: false,
   batchAnalysisPreviewing: false,
+  batchAnalysisPreviewJobId: "",
+  batchAnalysisPreviewPoller: null,
   analysisJob: null,
   analysisJobPoller: null,
   analysisJobCompletedSeen: 0,
@@ -74,6 +76,7 @@ const state = {
   sampleAnalysisPreviousView: "business",
   pendingAnalysisConfirmKey: "",
   pendingBatchAnalysisConfirmToken: "",
+  pendingBatchAnalysisConfirmLabel: "",
   treeBuildConfirmResolve: null,
   heatmapGroupMode: "sample",
   researchCompareMode: "mlst",
@@ -1611,7 +1614,7 @@ function renderRecords() {
     ? "批量分析中..."
     : state.batchAnalysisPreviewing
       ? "正在预检..."
-      : (batchAnalysisToken && state.pendingBatchAnalysisConfirmToken === batchAnalysisToken ? "确认重跑" : "批量分析");
+      : (batchAnalysisToken && state.pendingBatchAnalysisConfirmToken === batchAnalysisToken ? (state.pendingBatchAnalysisConfirmLabel || "确认启动") : "批量分析");
   const batchAnalyzeDisabled = state.batchAnalyzing || state.batchAnalysisPreviewing || !selectedTotalCount;
 
   container.innerHTML = `
@@ -2283,35 +2286,32 @@ async function analyzeSelectedSamples() {
   const selectionToken = batchAnalysisSelectionToken(selectedRecords);
   try {
     if (state.pendingBatchAnalysisConfirmToken !== selectionToken) {
+      state.pendingBatchAnalysisConfirmToken = "";
+      state.pendingBatchAnalysisConfirmLabel = "";
       state.batchAnalysisPreviewing = true;
       renderRecords();
-      renderOperationResult(
-        "FASTA 批量预检中",
-        `正在核对 ${selectedRecords.length} 个样本的 FASTA、pipeline、参考库和已有 JSON 结果，请稍候。`,
-      );
-      const preview = await requestJson("/api/database/analysis-jobs/preview", {
+      renderBatchAnalysisPrecheckProgress({
+        status: "queued",
+        total: selectedRecords.length,
+        completed: 0,
+        message: "正在提交批量预检任务",
+      });
+      const previewJob = await requestJson("/api/database/analysis-jobs/preview", {
         method: "POST",
         body: {
           sample_keys: sampleKeys,
           skip_serotype: false,
         },
       });
-      state.batchAnalysisPreviewing = false;
-      renderBatchAnalysisPreview(preview);
-      if (Number(preview.blocked_count || 0) > 0) {
-        state.pendingBatchAnalysisConfirmToken = "";
-        renderRecords();
-        return;
-      }
-      if (preview.requires_confirmation) {
-        state.pendingBatchAnalysisConfirmToken = selectionToken;
-        renderRecords();
-        showToast("批量预检完成：再次点击确认重跑");
-        return;
-      }
+      state.batchAnalysisPreviewJobId = previewJob.job_id || "";
+      renderBatchAnalysisPrecheckProgress(previewJob);
+      startBatchAnalysisPreviewPolling(previewJob.job_id, selectionToken);
+      return;
     }
     state.pendingBatchAnalysisConfirmToken = "";
+    state.pendingBatchAnalysisConfirmLabel = "";
     state.batchAnalysisPreviewing = false;
+    stopBatchAnalysisPreviewPolling();
     const job = await requestJson("/api/database/analysis-jobs", {
       method: "POST",
       body: {
@@ -2331,9 +2331,72 @@ async function analyzeSelectedSamples() {
   } catch (error) {
     state.batchAnalysisPreviewing = false;
     state.batchAnalyzing = false;
+    stopBatchAnalysisPreviewPolling();
     renderRecords();
     throw error;
   }
+}
+
+function startBatchAnalysisPreviewPolling(jobId, selectionToken) {
+  stopBatchAnalysisPreviewPolling();
+  if (!jobId) {
+    state.batchAnalysisPreviewing = false;
+    renderOperationError("批量预检失败", "未获得预检任务编号，请重试。");
+    renderRecords();
+    return;
+  }
+  state.batchAnalysisPreviewPoller = window.setInterval(() => pollBatchAnalysisPreview(jobId, selectionToken), 800);
+  pollBatchAnalysisPreview(jobId, selectionToken);
+}
+
+function stopBatchAnalysisPreviewPolling() {
+  if (!state.batchAnalysisPreviewPoller) return;
+  window.clearInterval(state.batchAnalysisPreviewPoller);
+  state.batchAnalysisPreviewPoller = null;
+}
+
+async function pollBatchAnalysisPreview(jobId, selectionToken) {
+  try {
+    const job = await requestJson(`/api/database/analysis-jobs/preview/${encodeURIComponent(jobId)}`, { silent: true });
+    renderBatchAnalysisPrecheckProgress(job);
+    if (!["completed", "failed"].includes(job.status)) return;
+    stopBatchAnalysisPreviewPolling();
+    state.batchAnalysisPreviewing = false;
+    state.batchAnalysisPreviewJobId = "";
+    if (job.status === "failed") {
+      state.pendingBatchAnalysisConfirmToken = "";
+      state.pendingBatchAnalysisConfirmLabel = "";
+      renderOperationError("批量预检失败", job.message || "预检任务未完成，请重试。");
+      renderRecords();
+      return;
+    }
+    const preview = job.result || {};
+    renderBatchAnalysisPreview(preview);
+    if (Number(preview.blocked_count || 0) > 0) {
+      state.pendingBatchAnalysisConfirmToken = "";
+      state.pendingBatchAnalysisConfirmLabel = "";
+      renderRecords();
+      return;
+    }
+    state.pendingBatchAnalysisConfirmToken = selectionToken;
+    state.pendingBatchAnalysisConfirmLabel = batchAnalysisConfirmLabel(preview);
+    renderRecords();
+    showToast(`批量预检完成：再次点击${state.pendingBatchAnalysisConfirmLabel}`);
+  } catch (error) {
+    stopBatchAnalysisPreviewPolling();
+    state.batchAnalysisPreviewing = false;
+    state.batchAnalysisPreviewJobId = "";
+    state.pendingBatchAnalysisConfirmToken = "";
+    state.pendingBatchAnalysisConfirmLabel = "";
+    renderOperationError("批量预检失败", error.message || "无法读取预检进度。");
+    renderRecords();
+  }
+}
+
+function batchAnalysisConfirmLabel(preview) {
+  if (Number(preview?.will_run_count || 0) > 0) return "确认重跑";
+  if (Number(preview?.will_partial_count || 0) > 0) return "确认局部刷新";
+  return "确认启动";
 }
 
 function batchAnalysisSelectionToken(records) {
@@ -2524,6 +2587,37 @@ function formatPercent(value) {
   return `${Number(number.toFixed(number >= 10 ? 1 : 2))}%`;
 }
 
+function renderBatchAnalysisPrecheckProgress(job) {
+  const target = $("#database-operation-result");
+  if (!target) return;
+  const total = Number(job?.total || 0);
+  const completed = Number(job?.completed || 0);
+  const percent = total ? Math.min(100, Math.round((completed / total) * 100)) : 0;
+  const current = job?.current_sample_name || job?.current_sample_key || "";
+  const statusText = job?.status === "queued" ? "准备预检" : job?.status === "completed" ? "预检完成" : "正在预检";
+  target.className = "operation-result-card operation-result-pending database-batch-precheck-card";
+  target.dataset.operationKey = buildDatabaseOperationKey("FASTA 批量预检中", `${completed}/${total}`, []);
+  target.innerHTML = `
+    <div class="operation-result-topline">
+      <div class="operation-result-head">
+        <span>ANALYSIS PRECHECK</span>
+        <strong>FASTA 批量预检中</strong>
+        <p>${escapeHtml(job?.message || "正在核对 FASTA、pipeline、PubMLST 索引和已有 JSON 结果。预检完成后会停在确认页，不会自动启动分析。")}</p>
+      </div>
+    </div>
+    <div class="database-batch-precheck-progress">
+      <div class="knowledge-progress-label">
+        <span>${escapeHtml(statusText)}${current ? ` · ${escapeHtml(current)}` : ""}</span>
+        <strong>${completed}/${total}${total ? ` · ${percent}%` : ""}</strong>
+      </div>
+      <div class="knowledge-progress-track ${total ? "" : "is-indeterminate"}">
+        <div class="knowledge-progress-fill" style="width:${total ? percent : 32}%"></div>
+      </div>
+      <p>样本较多时此步骤会逐个核对签名差异；只有再次点击确认按钮，才会创建正式批量分析任务。</p>
+    </div>
+  `;
+}
+
 function renderBatchAnalysisPreview(preview) {
   const target = $("#database-operation-result");
   if (!target) return;
@@ -2544,8 +2638,8 @@ function renderBatchAnalysisPreview(preview) {
     : willRun
       ? `${preview.reason || "部分样本需要重新运行 pipeline"}。请再次点击“确认重跑”启动队列。`
       : willPartial
-        ? `${preview.reason || "部分样本只需刷新局部结果"}。请再次点击“确认重跑”启动队列。`
-      : `${preview.reason || "所选样本均可复用已有结果"}。将启动队列并快速回填跳过记录。`;
+        ? `${preview.reason || "部分样本只需刷新局部结果"}。请再次点击“确认局部刷新”启动队列。`
+      : `${preview.reason || "所选样本均可复用已有结果"}。请再次点击“确认启动”，系统才会创建队列并快速回填跳过记录。`;
   const dismissKey = buildDatabaseOperationKey(title, message, []);
   if (state.dismissedDatabaseOperationKey === dismissKey) {
     clearDatabaseOperationResult({ preserveDismissedKey: true });

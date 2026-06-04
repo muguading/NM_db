@@ -1700,7 +1700,7 @@ class SampleLibraryManager:
             "will_partial_count": len(partial_items),
             "will_run_count": len(run_items),
             "blocked_count": len(blocked_items),
-            "requires_confirmation": bool(run_items or partial_items) and not blocked_items,
+            "requires_confirmation": not blocked_items,
             "reason": reason,
             "items": items,
         }
