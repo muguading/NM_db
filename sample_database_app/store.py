@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import sys
 from dataclasses import dataclass
@@ -16,7 +17,7 @@ final_fasta_path, species_name, pathogen_type, taxid, mlst_species_name, mlst_st
 contamination, contig_count, plasmid_count, total_length, resistance_count,
 virulence_count, resistance_gene_hits, virulence_gene_hits, resistance_mge_hits, virulence_mge_hits, amr_mutation_count, amr_mutation_hits, description, gender, country, location_json, sample_type, sequencing_method,
 custom_metadata_json, sample_alias, sample_source, collection_date, host_info, note,
-library_scope, visibility_scope, source_submission_id, imported_at, updated_at
+library_scope, visibility_scope, source_submission_id, metadata_status_cache, analysis_status_cache, imported_at, updated_at
 """
 
 SUBMISSION_COLUMNS = """
@@ -89,6 +90,158 @@ DEFAULT_ALLOWED_VIRUSES = [
 
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _status_cache_template_from_row(row: sqlite3.Row | dict[str, Any]) -> dict[str, str]:
+    try:
+        config = json.loads(str(row["config_json"] or "{}"))
+    except Exception:
+        config = {}
+    if not isinstance(config, dict):
+        config = {}
+    return {
+        "key": str(row["field_key"] or "").strip(),
+        "type": str(row["field_type"] or "text").strip() or "text",
+        "requirement": str(config.get("requirement") or "").strip(),
+    }
+
+
+def _sample_status_cache(raw_metadata_json: object, templates: list[dict[str, str]]) -> dict[str, str]:
+    items = {
+        str(item.get("key") or "").strip(): item
+        for item in _parse_metadata_items_for_cache(raw_metadata_json)
+        if str(item.get("key") or "").strip()
+    }
+    missing_required = False
+    missing_recommended = False
+    for template in templates:
+        requirement = str(template.get("requirement") or "").strip()
+        if requirement not in {"required", "recommended"}:
+            continue
+        current = items.get(str(template.get("key") or "").strip()) or {}
+        if _metadata_cache_has_value(current, template):
+            continue
+        if requirement == "required":
+            missing_required = True
+        elif requirement == "recommended":
+            missing_recommended = True
+    if missing_required:
+        metadata_status = "missing_required"
+    elif missing_recommended:
+        metadata_status = "missing_recommended"
+    else:
+        metadata_status = "complete"
+    analysis_status = ""
+    analysis_item = items.get("analysis_status") or {}
+    if _metadata_cache_has_value(analysis_item, {"type": "text"}):
+        analysis_status = str(analysis_item.get("value") or "").strip() or "completed"
+    return {
+        "metadata_status_cache": metadata_status,
+        "analysis_status_cache": analysis_status,
+    }
+
+
+def _parse_metadata_items_for_cache(raw_metadata_json: object) -> list[dict[str, Any]]:
+    if isinstance(raw_metadata_json, list):
+        return [item for item in raw_metadata_json if isinstance(item, dict)]
+    try:
+        parsed = json.loads(str(raw_metadata_json or "[]"))
+    except Exception:
+        return []
+    return [item for item in parsed if isinstance(item, dict)] if isinstance(parsed, list) else []
+
+
+def _metadata_cache_has_value(item: dict[str, Any], template: dict[str, str]) -> bool:
+    field_type = str(item.get("type") or template.get("type") or "text").strip() or "text"
+    value = item.get("value")
+    if field_type == "location":
+        parts = value if isinstance(value, dict) else {}
+        return any(str(parts.get(part) or "").strip() for part in ("province", "city", "district", "detail"))
+    return bool(str(value or "").strip())
+
+
+def _metadata_index_rows(sample_key: str, raw_metadata_json: object) -> list[tuple[str, str, str, str]]:
+    rows: list[tuple[str, str, str, str]] = []
+    seen: set[str] = set()
+    for item in _parse_metadata_items_for_cache(raw_metadata_json):
+        key = str(item.get("key") or "").strip()
+        if not key or key in seen:
+            continue
+        value = item.get("value")
+        if isinstance(value, (dict, list)):
+            continue
+        text = str(value or "").strip()
+        if not text:
+            continue
+        seen.add(key)
+        rows.append((sample_key, key, text, text.lower()))
+    return rows
+
+
+def _sample_hit_index_rows(sample_key: str, record: dict[str, Any]) -> list[tuple[str, str, str, str]]:
+    rows: list[tuple[str, str, str, str]] = []
+    field_map = {
+        "resistance": ("resistance_gene_hits", ("analysis_resistance_genes_json",)),
+        "virulence": ("virulence_gene_hits", ("analysis_virulence_genes_json",)),
+        "amr_mutation": ("amr_mutation_hits", ("analysis_amr_mutation_hits_json",)),
+    }
+    metadata_items = _parse_metadata_items_for_cache(record.get("custom_metadata_json"))
+    metadata_values = {
+        str(item.get("key") or "").strip(): item.get("value")
+        for item in metadata_items
+        if str(item.get("key") or "").strip()
+    }
+    for hit_type, (field, metadata_keys) in field_map.items():
+        seen: set[str] = set()
+        values = _metadata_json_list_values(metadata_values, metadata_keys)
+        if not values:
+            raw = str(record.get(field) or "").strip()
+            values = [item.strip() for item in re.split(r"[,;；，、\n]+", raw)]
+        for value in values:
+            value = str(value or "").strip()
+            if re.search(r"\s*等\s*\d+\s*项\s*$", value):
+                continue
+            key = value.lower()
+            if not value or key in seen:
+                continue
+            seen.add(key)
+            rows.append((sample_key, hit_type, value, key))
+    return rows
+
+
+def _metadata_json_list_values(metadata_values: dict[str, Any], keys: tuple[str, ...]) -> list[str]:
+    for key in keys:
+        raw = metadata_values.get(key)
+        if raw in (None, ""):
+            continue
+        try:
+            parsed = json.loads(str(raw))
+        except Exception:
+            parsed = None
+        if not isinstance(parsed, list):
+            continue
+        values: list[str] = []
+        for item in parsed:
+            if isinstance(item, str):
+                value = item
+            elif isinstance(item, dict):
+                value = (
+                    item.get("label")
+                    or item.get("name")
+                    or item.get("gene")
+                    or item.get("mutation")
+                    or item.get("display")
+                    or item.get("id")
+                    or ""
+                )
+            else:
+                value = ""
+            text = str(value or "").strip()
+            if text:
+                values.append(text)
+        if values:
+            return values
+    return []
 
 
 @dataclass
@@ -194,6 +347,8 @@ class PortalStore:
                     library_scope TEXT NOT NULL DEFAULT 'main',
                     visibility_scope TEXT NOT NULL DEFAULT 'group',
                     source_submission_id TEXT NOT NULL DEFAULT '',
+                    metadata_status_cache TEXT NOT NULL DEFAULT '',
+                    analysis_status_cache TEXT NOT NULL DEFAULT '',
                     imported_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 )
@@ -205,6 +360,11 @@ class PortalStore:
             }
             if "pathogen_type" not in sample_columns:
                 conn.execute("ALTER TABLE sample_library ADD COLUMN pathogen_type TEXT NOT NULL DEFAULT ''")
+            if "metadata_status_cache" not in sample_columns:
+                conn.execute("ALTER TABLE sample_library ADD COLUMN metadata_status_cache TEXT NOT NULL DEFAULT ''")
+            if "analysis_status_cache" not in sample_columns:
+                conn.execute("ALTER TABLE sample_library ADD COLUMN analysis_status_cache TEXT NOT NULL DEFAULT ''")
+            self._ensure_sample_library_indexes(conn)
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS sample_library_submissions (
@@ -235,6 +395,30 @@ class PortalStore:
                     config_json TEXT NOT NULL DEFAULT '{}',
                     position INTEGER NOT NULL DEFAULT 0,
                     updated_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS sample_library_metadata_index (
+                    sample_key TEXT NOT NULL,
+                    field_key TEXT NOT NULL,
+                    value_text TEXT NOT NULL DEFAULT '',
+                    value_lower TEXT NOT NULL DEFAULT '',
+                    PRIMARY KEY (sample_key, field_key),
+                    FOREIGN KEY (sample_key) REFERENCES sample_library(sample_key) ON DELETE CASCADE
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS sample_library_hit_index (
+                    sample_key TEXT NOT NULL,
+                    hit_type TEXT NOT NULL,
+                    value_text TEXT NOT NULL DEFAULT '',
+                    value_lower TEXT NOT NULL DEFAULT '',
+                    PRIMARY KEY (sample_key, hit_type, value_lower),
+                    FOREIGN KEY (sample_key) REFERENCES sample_library(sample_key) ON DELETE CASCADE
                 )
                 """
             )
@@ -280,6 +464,8 @@ class PortalStore:
             metadata_template_columns = {row["name"] for row in conn.execute("PRAGMA table_info(sample_library_metadata_templates)").fetchall()}
             if "config_json" not in metadata_template_columns:
                 conn.execute("ALTER TABLE sample_library_metadata_templates ADD COLUMN config_json TEXT NOT NULL DEFAULT '{}'")
+            self._ensure_sample_library_metadata_indexes(conn)
+            self._ensure_sample_library_hit_indexes(conn)
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS host_database (
@@ -463,10 +649,26 @@ class PortalStore:
                 "library_scope": "TEXT NOT NULL DEFAULT 'main'",
                 "visibility_scope": "TEXT NOT NULL DEFAULT 'group'",
                 "source_submission_id": "TEXT NOT NULL DEFAULT ''",
+                "metadata_status_cache": "TEXT NOT NULL DEFAULT ''",
+                "analysis_status_cache": "TEXT NOT NULL DEFAULT ''",
             }
             for column_name, column_type in sample_extra_columns.items():
                 if column_name not in sample_columns:
                     conn.execute(f"ALTER TABLE sample_library ADD COLUMN {column_name} {column_type}")
+            self._refresh_sample_library_status_cache(conn, force=False)
+            self._refresh_sample_library_metadata_index(conn, force=False)
+            hit_index_version = conn.execute("SELECT value FROM settings WHERE key = ?", ("sample_library_hit_index_version",)).fetchone()
+            should_rebuild_hit_index = not hit_index_version or str(hit_index_version["value"] or "") != "json-v2"
+            self._refresh_sample_library_hit_index(conn, force=should_rebuild_hit_index)
+            if should_rebuild_hit_index:
+                conn.execute(
+                    """
+                    INSERT INTO settings (key, value, updated_at)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+                    """,
+                    ("sample_library_hit_index_version", "json-v2", utc_now_iso()),
+                )
             admin = conn.execute("SELECT username FROM users WHERE role = 'admin' LIMIT 1").fetchone()
             if admin is None:
                 now = utc_now_iso()
@@ -518,6 +720,109 @@ class PortalStore:
                 ON CONFLICT(key) DO NOTHING
                 """,
                 ("max_concurrent_tasks", "2", utc_now_iso()),
+            )
+
+    def _ensure_sample_library_indexes(self, conn: sqlite3.Connection) -> None:
+        indexes = [
+            ("idx_sample_library_scope_updated", "library_scope, updated_at DESC"),
+            ("idx_sample_library_scope_sample_name", "library_scope, sample_name"),
+            ("idx_sample_library_scope_mlst", "library_scope, mlst_st"),
+            ("idx_sample_library_scope_serotype", "library_scope, serotype_result"),
+            ("idx_sample_library_scope_source", "library_scope, sample_source"),
+            ("idx_sample_library_scope_collection_date", "library_scope, collection_date"),
+            ("idx_sample_library_scope_owner", "library_scope, owner"),
+            ("idx_sample_library_scope_owner_group", "library_scope, owner_group"),
+            ("idx_sample_library_scope_metadata_status", "library_scope, metadata_status_cache"),
+            ("idx_sample_library_scope_analysis_status", "library_scope, analysis_status_cache"),
+        ]
+        for name, columns in indexes:
+            conn.execute(f"CREATE INDEX IF NOT EXISTS {name} ON sample_library ({columns})")
+
+    def _ensure_sample_library_metadata_indexes(self, conn: sqlite3.Connection) -> None:
+        indexes = [
+            ("idx_sample_metadata_field_value", "field_key, value_lower, sample_key"),
+            ("idx_sample_metadata_sample", "sample_key"),
+        ]
+        for name, columns in indexes:
+            conn.execute(f"CREATE INDEX IF NOT EXISTS {name} ON sample_library_metadata_index ({columns})")
+
+    def _ensure_sample_library_hit_indexes(self, conn: sqlite3.Connection) -> None:
+        indexes = [
+            ("idx_sample_hit_type_value", "hit_type, value_lower, sample_key"),
+            ("idx_sample_hit_sample", "sample_key"),
+        ]
+        for name, columns in indexes:
+            conn.execute(f"CREATE INDEX IF NOT EXISTS {name} ON sample_library_hit_index ({columns})")
+
+    def _refresh_sample_library_status_cache(self, conn: sqlite3.Connection, *, force: bool = False) -> None:
+        template_rows = conn.execute(
+            """
+            SELECT field_key, field_type, config_json
+            FROM sample_library_metadata_templates
+            ORDER BY position ASC, id ASC
+            """
+        ).fetchall()
+        templates = [_status_cache_template_from_row(row) for row in template_rows]
+        where_sql = "" if force else "WHERE metadata_status_cache = '' OR analysis_status_cache = ''"
+        rows = conn.execute(f"SELECT sample_key, custom_metadata_json FROM sample_library {where_sql}").fetchall()
+        for row in rows:
+            cache = _sample_status_cache(row["custom_metadata_json"], templates)
+            conn.execute(
+                """
+                UPDATE sample_library
+                SET metadata_status_cache = ?, analysis_status_cache = ?
+                WHERE sample_key = ?
+                """,
+                (cache["metadata_status_cache"], cache["analysis_status_cache"], row["sample_key"]),
+            )
+
+    def _refresh_sample_library_metadata_index(self, conn: sqlite3.Connection, *, force: bool = False) -> None:
+        index_count = int(conn.execute("SELECT COUNT(*) FROM sample_library_metadata_index").fetchone()[0] or 0)
+        if not force and index_count:
+            return
+        if force:
+            conn.execute("DELETE FROM sample_library_metadata_index")
+        rows = conn.execute("SELECT sample_key, custom_metadata_json FROM sample_library").fetchall()
+        for row in rows:
+            self._sync_sample_library_metadata_index(conn, row["sample_key"], row["custom_metadata_json"])
+
+    def _sync_sample_library_metadata_index(self, conn: sqlite3.Connection, sample_key: str, raw_metadata_json: object) -> None:
+        conn.execute("DELETE FROM sample_library_metadata_index WHERE sample_key = ?", (sample_key,))
+        rows = _metadata_index_rows(str(sample_key or "").strip(), raw_metadata_json)
+        if rows:
+            conn.executemany(
+                """
+                INSERT INTO sample_library_metadata_index (sample_key, field_key, value_text, value_lower)
+                VALUES (?, ?, ?, ?)
+                """,
+                rows,
+            )
+
+    def _refresh_sample_library_hit_index(self, conn: sqlite3.Connection, *, force: bool = False) -> None:
+        index_count = int(conn.execute("SELECT COUNT(*) FROM sample_library_hit_index").fetchone()[0] or 0)
+        if not force and index_count:
+            return
+        if force:
+            conn.execute("DELETE FROM sample_library_hit_index")
+        rows = conn.execute(
+            """
+            SELECT sample_key, resistance_gene_hits, virulence_gene_hits, amr_mutation_hits
+            FROM sample_library
+            """
+        ).fetchall()
+        for row in rows:
+            self._sync_sample_library_hit_index(conn, row["sample_key"], dict(row))
+
+    def _sync_sample_library_hit_index(self, conn: sqlite3.Connection, sample_key: str, record: dict[str, Any]) -> None:
+        conn.execute("DELETE FROM sample_library_hit_index WHERE sample_key = ?", (sample_key,))
+        rows = _sample_hit_index_rows(str(sample_key or "").strip(), record)
+        if rows:
+            conn.executemany(
+                """
+                INSERT INTO sample_library_hit_index (sample_key, hit_type, value_text, value_lower)
+                VALUES (?, ?, ?, ?)
+                """,
+                rows,
             )
 
     def connect(self) -> sqlite3.Connection:
@@ -1432,6 +1737,7 @@ class PortalStore:
                     """,
                     payload,
                 )
+            self._refresh_sample_library_status_cache(conn, force=True)
         return self.list_sample_library_metadata_templates()
 
     def get_sample_library_record(self, sample_key: str) -> dict[str, Any]:
@@ -1454,6 +1760,12 @@ class PortalStore:
         if not sample_key:
             raise ValueError("sample_key 不能为空")
         now = utc_now_iso()
+        metadata_templates = [
+            {"key": item.get("key", ""), "type": item.get("type", "text"), "requirement": item.get("requirement", "")}
+            for item in self.list_sample_library_metadata_templates()
+        ]
+        raw_metadata_json = str(record.get("custom_metadata_json") or "[]").strip() or "[]"
+        status_cache = _sample_status_cache(raw_metadata_json, metadata_templates)
         payload = {
             "sample_key": sample_key,
             "genome_id": str(record.get("genome_id") or "").strip(),
@@ -1493,7 +1805,7 @@ class PortalStore:
             "location_json": str(record.get("location_json") or "").strip(),
             "sample_type": str(record.get("sample_type") or "").strip(),
             "sequencing_method": str(record.get("sequencing_method") or "").strip(),
-            "custom_metadata_json": str(record.get("custom_metadata_json") or "[]").strip() or "[]",
+            "custom_metadata_json": raw_metadata_json,
             "sample_alias": str(record.get("sample_alias") or "").strip(),
             "sample_source": str(record.get("sample_source") or "").strip(),
             "collection_date": str(record.get("collection_date") or "").strip(),
@@ -1502,6 +1814,7 @@ class PortalStore:
             "library_scope": str(record.get("library_scope") or "main").strip() or "main",
             "visibility_scope": str(record.get("visibility_scope") or "group").strip() or "group",
             "source_submission_id": str(record.get("source_submission_id") or "").strip(),
+            **status_cache,
         }
         with self.connect() as conn:
             conn.execute(
@@ -1512,7 +1825,7 @@ class PortalStore:
                     contamination, contig_count, plasmid_count, total_length, resistance_count,
                     virulence_count, resistance_gene_hits, virulence_gene_hits, resistance_mge_hits, virulence_mge_hits, amr_mutation_count, amr_mutation_hits, description, gender, country, location_json, sample_type, sequencing_method,
                     custom_metadata_json, sample_alias, sample_source, collection_date, host_info, note, library_scope, visibility_scope, source_submission_id,
-                    imported_at, updated_at
+                    metadata_status_cache, analysis_status_cache, imported_at, updated_at
                 )
                 VALUES (
                     :sample_key, :genome_id, :sample_name, :task_id, :task_name, :owner, :owner_group, :report_dir, :output_dir,
@@ -1520,7 +1833,7 @@ class PortalStore:
                     :contamination, :contig_count, :plasmid_count, :total_length, :resistance_count,
                     :virulence_count, :resistance_gene_hits, :virulence_gene_hits, :resistance_mge_hits, :virulence_mge_hits, :amr_mutation_count, :amr_mutation_hits, :description, :gender, :country, :location_json, :sample_type, :sequencing_method,
                     :custom_metadata_json, :sample_alias, :sample_source, :collection_date, :host_info, :note, :library_scope, :visibility_scope, :source_submission_id,
-                    :imported_at, :updated_at
+                    :metadata_status_cache, :analysis_status_cache, :imported_at, :updated_at
                 )
                 ON CONFLICT(sample_key) DO UPDATE SET
                     genome_id=excluded.genome_id,
@@ -1569,6 +1882,8 @@ class PortalStore:
                     library_scope=excluded.library_scope,
                     visibility_scope=excluded.visibility_scope,
                     source_submission_id=excluded.source_submission_id,
+                    metadata_status_cache=excluded.metadata_status_cache,
+                    analysis_status_cache=excluded.analysis_status_cache,
                     updated_at=excluded.updated_at
                 """,
                 {
@@ -1586,6 +1901,8 @@ class PortalStore:
                 """,
                 (sample_key,),
             ).fetchone()
+            self._sync_sample_library_metadata_index(conn, sample_key, payload["custom_metadata_json"])
+            self._sync_sample_library_hit_index(conn, sample_key, payload)
         return dict(row) if row else payload
 
     def update_sample_library_record(
@@ -1660,6 +1977,11 @@ class PortalStore:
             "visibility_scope": current.get("visibility_scope", "group") if visibility_scope is None else (str(visibility_scope).strip() or "group"),
             "custom_metadata_json": current.get("custom_metadata_json", "[]") if custom_metadata_json is None else (str(custom_metadata_json).strip() or "[]"),
         }
+        metadata_templates = [
+            {"key": item.get("key", ""), "type": item.get("type", "text"), "requirement": item.get("requirement", "")}
+            for item in self.list_sample_library_metadata_templates()
+        ]
+        status_cache = _sample_status_cache(next_values["custom_metadata_json"], metadata_templates)
         with self.connect() as conn:
             conn.execute(
                 """
@@ -1667,7 +1989,7 @@ class PortalStore:
                 SET genome_id = ?, pathogen_type = ?, sample_alias = ?, taxid = ?, mlst_st = ?, serotype_result = ?, resistance_gene_hits = ?, virulence_gene_hits = ?, resistance_mge_hits = ?, virulence_mge_hits = ?, amr_mutation_count = ?, amr_mutation_hits = ?, description = ?, sample_source = ?, collection_date = ?,
                     gender = ?, country = ?, host_info = ?, location_json = ?, sample_type = ?, sequencing_method = ?,
                     genome_length = ?, total_length = ?, completeness = ?, contamination = ?, contig_count = ?, plasmid_count = ?, resistance_count = ?, virulence_count = ?,
-                    note = ?, visibility_scope = ?, custom_metadata_json = ?, updated_at = ?
+                    note = ?, visibility_scope = ?, custom_metadata_json = ?, metadata_status_cache = ?, analysis_status_cache = ?, updated_at = ?
                 WHERE sample_key = ?
                 """,
                 (
@@ -1703,10 +2025,14 @@ class PortalStore:
                     next_values["note"],
                     next_values["visibility_scope"],
                     next_values["custom_metadata_json"],
+                    status_cache["metadata_status_cache"],
+                    status_cache["analysis_status_cache"],
                     utc_now_iso(),
                     sample_key,
                 ),
             )
+            self._sync_sample_library_metadata_index(conn, sample_key, next_values["custom_metadata_json"])
+            self._sync_sample_library_hit_index(conn, sample_key, next_values)
         return self.get_sample_library_record(sample_key)
 
     def delete_sample_library_record(self, sample_key: str) -> None:
@@ -1714,6 +2040,8 @@ class PortalStore:
             row = conn.execute("SELECT sample_key FROM sample_library WHERE sample_key = ?", (sample_key,)).fetchone()
             if row is None:
                 raise KeyError(f"样本不存在: {sample_key}")
+            conn.execute("DELETE FROM sample_library_metadata_index WHERE sample_key = ?", (sample_key,))
+            conn.execute("DELETE FROM sample_library_hit_index WHERE sample_key = ?", (sample_key,))
             conn.execute("DELETE FROM sample_library WHERE sample_key = ?", (sample_key,))
 
     def list_sample_library_submissions(self, status: str | None = None) -> list[dict[str, Any]]:

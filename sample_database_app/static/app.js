@@ -2,6 +2,19 @@ const state = {
   currentUser: null,
   scope: "main",
   records: [],
+  tableTotal: 0,
+  tableTotalPages: 1,
+  tableHasNext: false,
+  sampleSummary: null,
+  sampleFacets: null,
+  tableLoading: false,
+  recordsRequestId: 0,
+  recordsAbortController: null,
+  tableVirtualScrollTop: 0,
+  tableVirtualFrameHeight: 620,
+  tableVirtualAnimationFrame: 0,
+  pendingTableLoadTimer: 0,
+  exportJobPoller: null,
   users: [],
   templates: [],
   submissions: [],
@@ -17,6 +30,18 @@ const state = {
   sortKey: "updated_at",
   sortDirection: "desc",
   columnFilters: {},
+  typingFilters: {
+    mlstSt: "",
+    serotype: "",
+  },
+  qualityFilters: {
+    completenessMin: "",
+    contaminationMax: "",
+  },
+  advancedFilter: {
+    logic: "and",
+    conditions: [],
+  },
   activeColumnFilter: "",
   tablePage: 1,
   logActionFilter: "",
@@ -45,6 +70,7 @@ const state = {
   amrEditingRuleId: "",
   sampleMetadataExtras: [],
   selectedSampleKeys: new Set(),
+  selectedAllMatching: false,
   batchAnalyzing: false,
   batchAnalysisPreviewing: false,
   batchAnalysisPreviewJobId: "",
@@ -78,6 +104,12 @@ const state = {
   pendingBatchAnalysisConfirmToken: "",
   pendingBatchAnalysisConfirmLabel: "",
   treeBuildConfirmResolve: null,
+  treeBuildUsesFilteredSelection: false,
+  treeAnnotationFields: [
+    { key: "mlst_st", label: "ST" },
+    { key: "serotype", label: "血清型" },
+    { key: "source", label: "来源" },
+  ],
   heatmapGroupMode: "sample",
   researchCompareMode: "mlst",
   savedCohortViews: [],
@@ -99,11 +131,73 @@ const FIXED_METADATA = {
   suspected_syndrome: FIXED_SUSPECTED_SYNDROME,
 };
 const DATABASE_TABLE_PAGE_SIZE = 200;
+const DATABASE_TABLE_VIRTUAL_MIN_ROWS = 80;
+const DATABASE_TABLE_VIRTUAL_ROW_HEIGHT = 62;
+const DATABASE_TABLE_VIRTUAL_OVERSCAN = 8;
+const DATABASE_FILTER_DEBOUNCE_MS = 220;
 const DISMISSED_DATABASE_OPERATION_STORAGE_KEY = "sampleDatabaseDismissedOperationKey";
 const DISMISSED_TASK_CENTER_STORAGE_KEY = "sampleDatabaseDismissedTaskCenterKey";
+const DATABASE_ADVANCED_FILTER_FIELDS = [
+  ["sample_name", "样本名称", "text"],
+  ["genome_id", "基因组编号", "text"],
+  ["sample_alias", "样本别名", "text"],
+  ["task_name", "任务名称", "text"],
+  ["owner", "负责人", "text"],
+  ["owner_group", "机构", "text"],
+  ["species_name", "物种", "text"],
+  ["pathogen_type", "类型", "text"],
+  ["mlst_st", "ST", "text"],
+  ["serotype_result", "血清型", "text"],
+  ["sample_source", "来源", "text"],
+  ["collection_date", "采样日期", "text"],
+  ["collection_year", "采样年份", "text"],
+  ["country", "国家/地区", "text"],
+  ["host_info", "宿主信息", "text"],
+  ["sample_type", "样本类型", "text"],
+  ["sequencing_method", "测序方式", "text"],
+  ["metadata_status", "主档状态", "text"],
+  ["analysis_status", "分析状态", "text"],
+  ["genome_length", "基因组长度", "number"],
+  ["q30_rate", "Q30", "number"],
+  ["completeness", "完整性", "number"],
+  ["contamination", "污染率", "number"],
+  ["contig_count", "Contig 数", "number"],
+  ["plasmid_count", "质粒数", "number"],
+  ["resistance_count", "耐药基因数", "number"],
+  ["virulence_count", "毒力基因数", "number"],
+  ["resistance_gene_hits", "耐药基因", "text"],
+  ["virulence_gene_hits", "毒力基因", "text"],
+  ["amr_mutation_hits", "耐药突变", "text"],
+  ["note", "备注", "text"],
+  ["imported_at", "导入时间", "text"],
+  ["updated_at", "更新时间", "text"],
+].map(([key, label, type]) => ({ key, label, type }));
+const DATABASE_ADVANCED_FILTER_OPS = [
+  ["contains", "包含"],
+  ["in", "属于"],
+  ["not_in", "不属于"],
+  ["not_contains", "不包含"],
+  ["eq", "等于"],
+  ["neq", "不等于"],
+  ["starts_with", "开头是"],
+  ["ends_with", "结尾是"],
+  ["gt", "大于"],
+  ["gte", "大于等于"],
+  ["lt", "小于"],
+  ["lte", "小于等于"],
+  ["empty", "为空"],
+  ["not_empty", "不为空"],
+].map(([key, label]) => ({ key, label }));
 
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => Array.from(document.querySelectorAll(selector));
+
+function clearDatabaseSelection() {
+  state.selectedSampleKeys.clear();
+  state.selectedAllMatching = false;
+  state.pendingBatchAnalysisConfirmToken = "";
+  state.pendingBatchAnalysisConfirmLabel = "";
+}
 
 function setText(id, value) {
   const node = document.getElementById(id);
@@ -189,6 +283,7 @@ function activateMainTab(tabTarget, options = {}) {
   });
   if (tabTarget === "phylogeny-tab" && !options.skipLoad) {
     renderTreeJobProgress(state.treeJob);
+    loadActiveTreeJob();
     loadTreeRuns({ showLoading: !state.treeRunsLoaded });
   }
   if (tabTarget === "gene-neighborhood-tab") {
@@ -231,6 +326,7 @@ function bindDatabasePanel() {
   $$(".database-library-tab").forEach((button) => {
     button.addEventListener("click", async () => {
       state.scope = button.dataset.databaseLibrary || "main";
+      clearDatabaseSelection();
       resetDatabaseTableWindow();
       $$(".database-library-tab").forEach((item) => item.classList.toggle("active", item === button));
       await loadResearchCohorts();
@@ -241,24 +337,42 @@ function bindDatabasePanel() {
 
   bindComposedInput($("#database-search"), (input) => {
     state.search = input.value.trim().toLowerCase();
+    clearDatabaseSelection();
     resetDatabaseTableWindow();
-    renderRecords();
+    scheduleDatabaseTableLoad({ preserveScroll: true, showLoading: false, refreshSummary: true, refreshFacets: false });
   });
 
   $("#database-archive-filter-select")?.addEventListener("change", (event) => {
     state.archiveFilter = event.target.value;
+    clearDatabaseSelection();
     resetDatabaseTableWindow();
-    renderRecords();
+    loadRecords({ preserveScroll: true, showLoading: false, refreshSummary: true, refreshFacets: false });
   });
+
+  bindTypingFilterInput($("#database-mlst-st-filter"), "mlstSt");
+  bindTypingFilterInput($("#database-serotype-filter"), "serotype");
+  bindQualityFilterInput($("#database-completeness-min"), "completenessMin");
+  bindQualityFilterInput($("#database-contamination-max"), "contaminationMax");
+  renderAdvancedFilterBuilder();
+  bindAdvancedFilterBuilder();
 
   $("#database-clear-filters-button")?.addEventListener("click", () => {
     state.search = "";
     state.archiveFilter = "";
     state.columnFilters = {};
+    state.typingFilters = { mlstSt: "", serotype: "" };
+    state.qualityFilters = { completenessMin: "", contaminationMax: "" };
+    state.advancedFilter = { logic: "and", conditions: [] };
+    clearDatabaseSelection();
     resetDatabaseTableWindow();
     $("#database-search").value = "";
     $("#database-archive-filter-select").value = "";
-    renderRecords();
+    setValue("database-mlst-st-filter", "");
+    setValue("database-serotype-filter", "");
+    setValue("database-completeness-min", "");
+    setValue("database-contamination-max", "");
+    renderAdvancedFilterBuilder();
+    loadRecords({ preserveScroll: true, showLoading: false, refreshSummary: true, refreshFacets: false });
   });
 
   $("#database-cohort-view-bar")?.addEventListener("click", async (event) => {
@@ -663,6 +777,8 @@ function bindModals() {
   $("#save-database-tree-template")?.addEventListener("click", () => showToast("参数模板保存将随任务模板功能开放。"));
   bindComposedInput($("#database_tree_locus"), renderTreeLocusSuggestions);
   $("#database_tree_locus")?.addEventListener("input", updateTreeModeUI);
+  $("#database_tree_annotation_picker")?.addEventListener("change", handleTreeAnnotationPickerChange);
+  $("#database-tree-annotation-list")?.addEventListener("click", handleTreeAnnotationListClick);
   $("#database-tree-locus-suggestions")?.addEventListener("click", (event) => {
     const button = event.target.closest("[data-tree-locus-suggestion]");
     if (!button) return;
@@ -715,9 +831,27 @@ function bindModals() {
     toggleGeneNeighborhoodExport(true);
   });
   $("#database-tree-history-list")?.addEventListener("click", (event) => {
+    const openLink = event.target.closest("[data-tree-run-open]");
+    if (openLink) {
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button === 1) return;
+      event.preventDefault();
+      openLink.textContent = "打开中...";
+      openLink.setAttribute("aria-busy", "true");
+      openLink.classList.add("is-loading");
+      openLink.style.pointerEvents = "none";
+      window.setTimeout(() => {
+        window.location.href = openLink.href;
+      }, 120);
+      return;
+    }
     const deleteButton = event.target.closest("[data-tree-run-delete]");
     if (!deleteButton) return;
     deleteTreeRun(deleteButton.dataset.treeRunDelete || "");
+  });
+  $("#database-tree-job-list")?.addEventListener("click", (event) => {
+    const cancelButton = event.target.closest("[data-tree-job-cancel]");
+    if (!cancelButton) return;
+    cancelTreeJob(cancelButton.dataset.treeJobCancel || "");
   });
 }
 
@@ -744,6 +878,14 @@ function bindComposedInput(input, onCommit) {
     if (event.isComposing || input.dataset.composing === "true") return;
     onCommit(input);
   });
+}
+
+function scheduleDatabaseTableLoad(options = {}) {
+  window.clearTimeout(state.pendingTableLoadTimer);
+  state.pendingTableLoadTimer = window.setTimeout(() => {
+    state.pendingTableLoadTimer = 0;
+    loadRecords(options);
+  }, DATABASE_FILTER_DEBOUNCE_MS);
 }
 
 function bindForms() {
@@ -821,6 +963,267 @@ function bindForms() {
   $("#user-delete-form")?.addEventListener("submit", confirmDeleteManagedUser);
 }
 
+function bindTypingFilterInput(input, key) {
+  bindComposedInput(input, (currentInput) => {
+    state.typingFilters[key] = String(currentInput.value || "").trim();
+    clearDatabaseSelection();
+    resetDatabaseTableWindow();
+    scheduleDatabaseTableLoad({ preserveScroll: true, showLoading: false, refreshSummary: true, refreshFacets: false });
+  });
+}
+
+function bindQualityFilterInput(input, key) {
+  bindComposedInput(input, (currentInput) => {
+    state.qualityFilters[key] = String(currentInput.value || "").trim();
+    clearDatabaseSelection();
+    resetDatabaseTableWindow();
+    scheduleDatabaseTableLoad({ preserveScroll: true, showLoading: false, refreshSummary: true, refreshFacets: false });
+  });
+}
+
+function bindAdvancedFilterBuilder() {
+  const builder = $("#database-advanced-filter-builder");
+  if (!builder) return;
+  builder.addEventListener("click", (event) => {
+    const addButton = event.target.closest("[data-advanced-filter-add]");
+    const removeButton = event.target.closest("[data-advanced-filter-remove]");
+    if (addButton) {
+      addAdvancedFilterCondition();
+      return;
+    }
+    const suggestButton = event.target.closest("[data-advanced-filter-suggest]");
+    if (suggestButton) {
+      const row = suggestButton.closest("[data-advanced-filter-index]");
+      const input = row?.querySelector("[data-advanced-filter-value]");
+      if (!row || !input) return;
+      input.value = mergeAdvancedFilterSuggestedValue(input.value, suggestButton.dataset.advancedFilterSuggest || "");
+      updateAdvancedFilterCondition(row, { debounce: true });
+      return;
+    }
+    if (removeButton) {
+      const index = Number(removeButton.dataset.advancedFilterRemove || -1);
+      state.advancedFilter.conditions = (state.advancedFilter.conditions || []).filter((_, itemIndex) => itemIndex !== index);
+      clearDatabaseSelection();
+      resetDatabaseTableWindow();
+      renderAdvancedFilterBuilder();
+      loadRecords({ preserveScroll: true, showLoading: false, refreshSummary: true, refreshFacets: false });
+    }
+  });
+  builder.addEventListener("change", (event) => {
+    const target = event.target;
+    if (target.matches("[data-advanced-filter-logic]")) {
+      state.advancedFilter.logic = target.value === "or" ? "or" : "and";
+      clearDatabaseSelection();
+      resetDatabaseTableWindow();
+      scheduleDatabaseTableLoad({ preserveScroll: true, showLoading: false, refreshSummary: true, refreshFacets: false });
+      renderAdvancedFilterBuilder();
+      return;
+    }
+    const row = target.closest("[data-advanced-filter-index]");
+    if (!row) return;
+    updateAdvancedFilterCondition(row);
+  });
+  builder.addEventListener("input", (event) => {
+    const target = event.target;
+    if (!target.matches("[data-advanced-filter-value]")) return;
+    const row = target.closest("[data-advanced-filter-index]");
+    if (!row) return;
+    updateAdvancedFilterCondition(row, { debounce: true });
+  });
+}
+
+function addAdvancedFilterCondition() {
+  const defaultField = DATABASE_ADVANCED_FILTER_FIELDS[0]?.key || "sample_name";
+  state.advancedFilter.conditions = [...(state.advancedFilter.conditions || []), { field: defaultField, op: "contains", value: "" }];
+  renderAdvancedFilterBuilder();
+  const rows = $$("#database-advanced-filter-builder [data-advanced-filter-index]");
+  rows[rows.length - 1]?.querySelector("[data-advanced-filter-value]")?.focus();
+}
+
+function updateAdvancedFilterCondition(row, options = {}) {
+  const index = Number(row.dataset.advancedFilterIndex || -1);
+  if (index < 0) return;
+  const conditions = [...(state.advancedFilter.conditions || [])];
+  const current = conditions[index] || {};
+  const field = row.querySelector("[data-advanced-filter-field]")?.value || current.field || "sample_name";
+  const op = row.querySelector("[data-advanced-filter-op]")?.value || current.op || "contains";
+  const value = row.querySelector("[data-advanced-filter-value]")?.value || "";
+  conditions[index] = { field, op, value };
+  state.advancedFilter.conditions = conditions;
+  clearDatabaseSelection();
+  resetDatabaseTableWindow();
+  if (options.debounce) {
+    scheduleDatabaseTableLoad({ preserveScroll: true, showLoading: false, refreshSummary: true, refreshFacets: false });
+  } else {
+    renderAdvancedFilterBuilder();
+    loadRecords({ preserveScroll: true, showLoading: false, refreshSummary: true, refreshFacets: false });
+  }
+}
+
+function renderAdvancedFilterBuilder() {
+  const target = $("#database-advanced-filter-builder");
+  if (!target) return;
+  const filter = advancedFilterUiState();
+  const conditions = filter.conditions;
+  const activeCount = normalizedAdvancedFilterState().conditions.length;
+  target.innerHTML = `
+    <details class="database-advanced-filter-panel" ${conditions.length ? "open" : ""}>
+      <summary>
+        <span>高级筛选</span>
+        <strong>${activeCount ? `${activeCount} 个有效条件 · ${filter.logic === "or" ? "任一满足" : "全部满足"}` : "任意字段组合筛选"}</strong>
+        <b aria-hidden="true">▾</b>
+      </summary>
+      <div class="database-advanced-filter-body">
+        <div class="database-advanced-filter-controls">
+          <label>
+            <span>条件关系</span>
+            <select data-advanced-filter-logic>
+              <option value="and" ${filter.logic === "and" ? "selected" : ""}>全部满足（和）</option>
+              <option value="or" ${filter.logic === "or" ? "selected" : ""}>任一满足（或）</option>
+            </select>
+          </label>
+          <button class="database-action-button database-action-button-primary" type="button" data-advanced-filter-add>添加条件</button>
+        </div>
+        <div class="database-advanced-filter-rows">
+          ${conditions.length ? conditions.map(renderAdvancedFilterConditionRow).join("") : `
+            <div class="database-advanced-filter-empty">
+              <strong>还没有组合条件</strong>
+              <span>添加条件后，可以按样本表内任意已有字段进行“和 / 或”组合筛选。</span>
+            </div>
+          `}
+        </div>
+      </div>
+    </details>
+  `;
+}
+
+function renderAdvancedFilterConditionRow(condition, index) {
+  const field = advancedFilterField(condition.field);
+  const valueDisabled = ["empty", "not_empty"].includes(condition.op);
+  const fields = advancedFilterFields();
+  const suggestions = advancedFilterSuggestions(condition.field);
+  return `
+    <div class="database-advanced-filter-row" data-advanced-filter-index="${index}">
+      <select data-advanced-filter-field aria-label="筛选字段">
+        ${fields.map((item) => `<option value="${escapeAttr(item.key)}" ${item.key === condition.field ? "selected" : ""}>${escapeHtml(item.label)}</option>`).join("")}
+      </select>
+      <select data-advanced-filter-op aria-label="筛选条件">
+        ${DATABASE_ADVANCED_FILTER_OPS.map((item) => `<option value="${escapeAttr(item.key)}" ${item.key === condition.op ? "selected" : ""}>${escapeHtml(item.label)}</option>`).join("")}
+      </select>
+      <div class="database-advanced-filter-value-cell">
+        <input data-advanced-filter-value type="${field.type === "number" ? "number" : "text"}" step="any" value="${escapeAttr(condition.value || "")}" placeholder="${escapeAttr(advancedFilterValuePlaceholder(condition))}" ${valueDisabled ? "disabled" : ""} list="${suggestions.length ? `advanced-filter-options-${index}` : ""}">
+        ${suggestions.length ? `
+          <datalist id="advanced-filter-options-${index}">
+            ${suggestions.map((item) => `<option value="${escapeAttr(item.value)}">${escapeHtml(item.label)}</option>`).join("")}
+          </datalist>
+          <div class="database-advanced-filter-suggestions" aria-label="候选值">
+            ${suggestions.slice(0, 8).map((item) => `<button type="button" data-advanced-filter-suggest="${escapeAttr(item.value)}">${escapeHtml(item.label)}</button>`).join("")}
+          </div>
+        ` : ""}
+      </div>
+      <button class="database-action-button database-action-button-subtle" type="button" data-advanced-filter-remove="${index}" aria-label="删除条件">删除</button>
+    </div>
+  `;
+}
+
+function normalizedAdvancedFilterState() {
+  const logic = state.advancedFilter?.logic === "or" ? "or" : "and";
+  const conditions = (state.advancedFilter?.conditions || [])
+    .map((condition) => ({
+      field: advancedFilterField(condition.field).key,
+      op: advancedFilterOp(condition.op).key,
+      value: String(condition.value || "").trim(),
+    }))
+    .filter((condition) => ["empty", "not_empty"].includes(condition.op) || condition.value);
+  return { logic, conditions };
+}
+
+function advancedFilterUiState() {
+  const logic = state.advancedFilter?.logic === "or" ? "or" : "and";
+  const conditions = (state.advancedFilter?.conditions || []).map((condition) => ({
+    field: advancedFilterField(condition.field).key,
+    op: advancedFilterOp(condition.op).key,
+    value: String(condition.value || ""),
+  }));
+  return { logic, conditions };
+}
+
+function advancedFilterField(key) {
+  return advancedFilterFields().find((item) => item.key === key) || DATABASE_ADVANCED_FILTER_FIELDS[0];
+}
+
+function advancedFilterOp(key) {
+  return DATABASE_ADVANCED_FILTER_OPS.find((item) => item.key === key) || DATABASE_ADVANCED_FILTER_OPS[0];
+}
+
+function advancedFilterValuePlaceholder(condition) {
+  if (["empty", "not_empty"].includes(condition.op)) return "无需填写";
+  if (["in", "not_in"].includes(condition.op)) return "多个值用逗号分隔，例如 B,C";
+  const field = advancedFilterField(condition.field);
+  if (field.type === "number") return "输入数字";
+  return "输入值";
+}
+
+function advancedFilterSuggestions(fieldKey) {
+  const facetKey = advancedFilterFacetKey(fieldKey);
+  if (!facetKey) return [];
+  const values = state.sampleFacets?.[facetKey] || [];
+  return values
+    .map((item) => ({
+      value: String(item.value || item.label || "").trim(),
+      label: `${item.label || item.value || ""}${Number(item.count || 0) ? ` · ${formatNumber(item.count)}` : ""}`,
+      count: Number(item.count || 0),
+    }))
+    .filter((item) => item.value)
+    .sort((a, b) => b.count - a.count || a.value.localeCompare(b.value, "zh-CN"))
+    .slice(0, 24);
+}
+
+function advancedFilterFacetKey(fieldKey) {
+  const mapping = {
+    mlst_st: "mlst_st",
+    serotype_result: "serotype",
+    sample_source: "source",
+    collection_year: "year",
+    owner: "owner",
+    owner_group: "institution",
+    metadata_status: "metadata_status",
+    analysis_status: "analysis_status",
+  };
+  return mapping[fieldKey] || "";
+}
+
+function mergeAdvancedFilterSuggestedValue(currentValue, nextValue) {
+  const next = String(nextValue || "").trim();
+  if (!next) return String(currentValue || "");
+  const values = String(currentValue || "")
+    .split(/[,，、\n]+/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+  if (!values.some((item) => item.toLowerCase() === next.toLowerCase())) {
+    values.push(next);
+  }
+  return values.join(",");
+}
+
+function advancedFilterFields() {
+  const metadataFields = (state.templates || [])
+    .map((template) => {
+      const key = String(template?.key || "").trim();
+      if (!key) return null;
+      const label = String(template?.label || key).trim();
+      const type = ["number", "integer", "float"].includes(String(template?.type || "").toLowerCase()) ? "number" : "text";
+      return { key: `metadata:${key}`, label: `主档：${label}`, type };
+    })
+    .filter(Boolean);
+  const seen = new Set();
+  return [...DATABASE_ADVANCED_FILTER_FIELDS, ...metadataFields].filter((field) => {
+    if (seen.has(field.key)) return false;
+    seen.add(field.key);
+    return true;
+  });
+}
+
 async function loadAll() {
   renderDatabaseLoading("正在连接样本主库", "首次进入会加载当前库区的样本、筛选视图和分析任务。");
   await nextFrame();
@@ -859,25 +1262,109 @@ async function loadTemplates() {
 }
 
 async function loadRecords(options = {}) {
+  if (state.pendingTableLoadTimer) {
+    window.clearTimeout(state.pendingTableLoadTimer);
+    state.pendingTableLoadTimer = 0;
+  }
+  const requestId = ++state.recordsRequestId;
+  if (state.recordsAbortController) {
+    state.recordsAbortController.abort();
+  }
+  const abortController = new AbortController();
+  state.recordsAbortController = abortController;
   const scrollSnapshot = options.preserveScroll ? { x: window.scrollX, y: window.scrollY } : null;
   const shouldShowLoading = options.showLoading !== false && !options.preserveScroll;
+  const shouldRefreshSummary = options.refreshSummary !== false;
+  const shouldRefreshFacets = options.refreshFacets !== false;
+  const tableOnly = options.tableOnly === true;
   if (shouldShowLoading) {
     renderDatabaseLoading(
       state.scope === "main" ? "正在加载主数据库" : "正在加载个人数据库",
       "正在读取样本主档、FASTA 分析摘要和可见权限。",
     );
     await nextFrame();
+  } else if (options.preserveScroll) {
+    state.tableLoading = true;
+    renderRecords({ tableOnly });
+    await nextFrame();
   }
-  const data = await requestJson(`/api/database/samples?scope=${encodeURIComponent(state.scope)}`);
+  const payload = buildSampleQueryPayload();
+  const requests = [
+    requestJson("/api/database/samples/query", { method: "POST", body: payload, signal: abortController.signal, silent: true }),
+    shouldRefreshSummary ? requestJson("/api/database/samples/summary", { method: "POST", body: payload, signal: abortController.signal, silent: true }) : Promise.resolve(null),
+    shouldRefreshFacets ? requestJson("/api/database/samples/facets", { method: "POST", body: payload, signal: abortController.signal, silent: true }) : Promise.resolve(null),
+  ];
+  let data;
+  let summary;
+  let facets;
+  try {
+    [data, summary, facets] = await Promise.all(requests);
+  } catch (error) {
+    if (error?.name === "AbortError") return;
+    if (requestId === state.recordsRequestId) {
+      state.tableLoading = false;
+      renderRecords({ tableOnly });
+    }
+    throw error;
+  }
+  if (requestId !== state.recordsRequestId) return;
+  if (state.recordsAbortController === abortController) {
+    state.recordsAbortController = null;
+  }
+  state.tableLoading = false;
   state.records = data.items || [];
+  state.tablePage = Number(data.page || state.tablePage || 1);
+  state.tableTotal = Number(data.total || 0);
+  state.tableTotalPages = Number(data.total_pages || 1);
+  state.tableHasNext = Boolean(data.has_next);
+  if (summary) state.sampleSummary = summary;
+  if (facets) {
+    state.sampleFacets = facets?.facets || null;
+    renderAdvancedFilterBuilder();
+  }
   const availableKeys = new Set(state.records.map((item) => item.sample_key));
-  state.selectedSampleKeys = new Set([...state.selectedSampleKeys].filter((key) => availableKeys.has(key)));
-  renderRecords();
-  renderStats();
-  renderReport();
+  if (!state.selectedAllMatching) {
+    state.selectedSampleKeys = new Set([...state.selectedSampleKeys].filter((key) => availableKeys.has(key)));
+  }
+  renderRecords({ tableOnly });
+  if (summary) {
+    renderStats();
+    renderReport();
+  }
   if (scrollSnapshot) {
     window.scrollTo(scrollSnapshot.x, scrollSnapshot.y);
   }
+}
+
+function buildSampleQueryPayload(extra = {}) {
+  const filters = {};
+  if (state.archiveFilter) filters.archive = [state.archiveFilter];
+  Object.entries(state.columnFilters || {}).forEach(([key, value]) => {
+    const clean = String(value || "").trim();
+    if (clean) filters[`column:${key}`] = [clean];
+  });
+  const mlstSt = String(state.typingFilters?.mlstSt || "").trim();
+  const serotype = String(state.typingFilters?.serotype || "").trim();
+  const completenessMin = String(state.qualityFilters?.completenessMin || "").trim();
+  const contaminationMax = String(state.qualityFilters?.contaminationMax || "").trim();
+  if (mlstSt) filters.mlst_st = [mlstSt];
+  if (serotype) filters.serotype = [serotype];
+  if (completenessMin) filters.completeness_min = [completenessMin];
+  if (contaminationMax) filters.contamination_max = [contaminationMax];
+  const advancedFilter = normalizedAdvancedFilterState();
+  return {
+    scope: state.scope,
+    page: state.tablePage || 1,
+    page_size: DATABASE_TABLE_PAGE_SIZE,
+    search: state.search || "",
+    sort: {
+      key: state.sortKey || "updated_at",
+      direction: state.sortDirection === "asc" ? "asc" : "desc",
+    },
+    filters,
+    advanced_filter: advancedFilter,
+    ...extra,
+  };
 }
 
 function nextFrame() {
@@ -1560,7 +2047,7 @@ function sortRecords(records) {
 function tableSortValue(record, key) {
   if (key === "sample") return [record.sample_name, record.genome_id, record.sample_alias, record.sample_key].filter(Boolean).join(" ");
   if (key === "species") return [record.species_name || record.mlst_species_name, pathogenLabel(record.pathogen_type)].filter(Boolean).join(" ");
-  if (key === "typing") return [record.mlst_st, record.serotype_result, record.total_length || record.genome_length, record.q30_rate, record.completeness].filter(Boolean).join(" ");
+  if (key === "typing") return [record.mlst_st, record.serotype_result].filter(Boolean).join(" ");
   if (key === "source") return [record.sample_source, record.country, record.collection_date, record.sample_type, record.sequencing_method].filter(Boolean).join(" ");
   if (key === "status") return [record.metadata_completion_label, record.metadata_missing_summary, hasFastaAnalysis(record) ? "已分析 analyzed" : "未分析 pending"].filter(Boolean).join(" ");
   if (key === "updated_at") return record.updated_at || record.imported_at || "";
@@ -1587,65 +2074,112 @@ function hasFastaAnalysis(record) {
   return Boolean(String(analysisStatus || "").trim());
 }
 
-function renderRecords() {
-  const records = filteredRecords();
+function shouldVirtualizeDatabaseTable(records) {
+  return Array.isArray(records) && records.length >= DATABASE_TABLE_VIRTUAL_MIN_ROWS && window.matchMedia?.("(min-width: 721px)")?.matches !== false;
+}
+
+function databaseVirtualWindow(records) {
+  const total = records.length;
+  if (!shouldVirtualizeDatabaseTable(records)) {
+    return { virtual: false, start: 0, end: total, topPadding: 0, bottomPadding: 0, visibleRecords: records };
+  }
+  const frameHeight = Math.max(360, Number(state.tableVirtualFrameHeight || 620));
+  const scrollTop = Math.max(0, Number(state.tableVirtualScrollTop || 0));
+  const firstVisible = Math.floor(scrollTop / DATABASE_TABLE_VIRTUAL_ROW_HEIGHT);
+  const visibleCount = Math.ceil(frameHeight / DATABASE_TABLE_VIRTUAL_ROW_HEIGHT);
+  const start = Math.max(0, firstVisible - DATABASE_TABLE_VIRTUAL_OVERSCAN);
+  const end = Math.min(total, firstVisible + visibleCount + DATABASE_TABLE_VIRTUAL_OVERSCAN);
+  return {
+    virtual: true,
+    start,
+    end,
+    topPadding: start * DATABASE_TABLE_VIRTUAL_ROW_HEIGHT,
+    bottomPadding: Math.max(0, (total - end) * DATABASE_TABLE_VIRTUAL_ROW_HEIGHT),
+    visibleRecords: records.slice(start, end),
+  };
+}
+
+function renderDatabaseVirtualBody(records, activeFilters) {
+  if (state.tableLoading && !records.length) return renderDatabaseLoadingRow();
+  if (!records.length) return renderDatabaseEmptyRow(activeFilters.length);
+  const windowState = databaseVirtualWindow(records);
+  const rows = [];
+  if (windowState.topPadding) rows.push(renderDatabaseVirtualSpacer(windowState.topPadding, "top"));
+  rows.push(...windowState.visibleRecords.map(renderRecordRow));
+  if (windowState.bottomPadding) rows.push(renderDatabaseVirtualSpacer(windowState.bottomPadding, "bottom"));
+  return rows.join("");
+}
+
+function renderDatabaseVirtualSpacer(height, position) {
+  return `
+    <tr class="database-virtual-spacer database-virtual-spacer-${escapeAttr(position)}" aria-hidden="true">
+      <td colspan="7" style="height: ${Math.max(0, Math.round(height))}px; padding: 0; border: 0;"></td>
+    </tr>
+  `;
+}
+
+function renderRecords(options = {}) {
+  const records = state.records || [];
   state.currentVisibleRecords = records;
-  const totalPages = Math.max(1, Math.ceil(records.length / DATABASE_TABLE_PAGE_SIZE));
+  const totalPages = Math.max(1, Number(state.tableTotalPages || 1));
   if (!Number.isFinite(Number(state.tablePage)) || Number(state.tablePage) < 1) state.tablePage = 1;
   if (state.tablePage > totalPages) state.tablePage = totalPages;
-  const pageStart = (state.tablePage - 1) * DATABASE_TABLE_PAGE_SIZE;
-  const renderedRecords = records.slice(pageStart, pageStart + DATABASE_TABLE_PAGE_SIZE);
-  const paged = records.length > DATABASE_TABLE_PAGE_SIZE;
-  renderCohortViews();
-  updateDatabaseClearFiltersButton();
+  const renderedRecords = records;
+  const totalMatched = Number(state.tableTotal || records.length || 0);
+  const paged = totalPages > 1;
   const container = $("#database-list");
   if (!container) return;
   const activeFilters = tableActiveFilters();
   state.batchAnalyzing = isAnalysisJobActive(state.analysisJob);
   const selectableRecords = records.filter((record) => record.can_edit && record.final_fasta_path);
   const selectedVisibleCount = selectableRecords.filter((record) => state.selectedSampleKeys.has(record.sample_key)).length;
-  const selectedTotalCount = state.selectedSampleKeys.size;
-  const allVisibleSelected = selectableRecords.length > 0 && selectedVisibleCount === selectableRecords.length;
-  const someVisibleSelected = selectedVisibleCount > 0 && selectedVisibleCount < selectableRecords.length;
-  const selectedAnalysisRecords = state.records.filter((record) => state.selectedSampleKeys.has(record.sample_key) && record.can_edit && record.final_fasta_path);
-  const selectedRecords = state.records.filter((record) => state.selectedSampleKeys.has(record.sample_key));
-  const batchAnalysisToken = batchAnalysisSelectionToken(selectedAnalysisRecords);
+  const explicitSelectedCount = state.selectedSampleKeys.size;
+  const selectedTotalCount = state.selectedAllMatching ? totalMatched : explicitSelectedCount;
+  const allVisibleSelected = state.selectedAllMatching || (selectableRecords.length > 0 && selectedVisibleCount === selectableRecords.length);
+  const someVisibleSelected = !state.selectedAllMatching && selectedVisibleCount > 0 && selectedVisibleCount < selectableRecords.length;
+  const selectedAnalysisRecords = state.selectedAllMatching ? [] : state.records.filter((record) => state.selectedSampleKeys.has(record.sample_key) && record.can_edit && record.final_fasta_path);
+  const selectedRecords = state.selectedAllMatching ? [] : state.records.filter((record) => state.selectedSampleKeys.has(record.sample_key));
+  const batchAnalysisToken = state.selectedAllMatching ? filteredSelectionToken("analysis") : batchAnalysisSelectionToken(selectedAnalysisRecords);
   const batchAnalyzeLabel = state.batchAnalyzing
     ? "批量分析中..."
     : state.batchAnalysisPreviewing
       ? "正在预检..."
       : (batchAnalysisToken && state.pendingBatchAnalysisConfirmToken === batchAnalysisToken ? (state.pendingBatchAnalysisConfirmLabel || "确认启动") : "批量分析");
-  const batchAnalyzeDisabled = state.batchAnalyzing || state.batchAnalysisPreviewing || !selectedTotalCount;
+  const batchAnalyzeDisabled = state.batchAnalyzing || state.batchAnalysisPreviewing || (state.selectedAllMatching ? selectedTotalCount < 1 : !explicitSelectedCount);
+  const selectedAllMatchingNotice = state.selectedAllMatching ? renderSelectedAllMatchingNotice(totalMatched) : "";
+  const selectAllMatchingPrompt = !state.selectedAllMatching && allVisibleSelected && totalMatched > records.length
+    ? renderSelectAllMatchingPrompt(records.length, totalMatched)
+    : "";
 
-  container.innerHTML = `
-    ${state.analysisJob ? renderTaskCenterCard(state.analysisJob) : ""}
-    <div class="database-table-shell">
+  const tableShellHtml = `
+    <div class="database-table-shell ${state.tableLoading ? "is-loading" : ""}">
       <div class="database-table-statebar">
         <div class="database-table-statebar-main">
           <span class="queue-table-state-pill">${state.scope === "main" ? "主数据库" : "个人数据库"}</span>
-          <span class="queue-table-state-pill">显示 ${records.length} / ${state.records.length} 条</span>
+          <span class="queue-table-state-pill">匹配 ${totalMatched} 条</span>
           ${paged ? `<span class="queue-table-state-pill">第 ${state.tablePage} / ${totalPages} 页 · 本页 ${renderedRecords.length} 条</span>` : ""}
           <span class="queue-table-state-pill">排序：${escapeHtml(sortLabel())}</span>
-          ${selectedTotalCount ? `<span class="queue-table-state-pill is-selected">已选 ${selectedTotalCount} 条${selectedVisibleCount !== selectedTotalCount ? ` · 当前筛选内 ${selectedVisibleCount} 条` : ""}</span>` : ""}
+          ${selectedTotalCount ? `<span class="queue-table-state-pill is-selected">${state.selectedAllMatching ? `已选全部匹配 ${selectedTotalCount} 条` : `已选 ${selectedTotalCount} 条${selectedVisibleCount !== selectedTotalCount ? ` · 当前页 ${selectedVisibleCount} 条` : ""}`}</span>` : ""}
         </div>
         <div class="database-batch-actions">
           <button id="database-batch-analyze-button" class="database-action-button database-action-button-primary" type="button" ${batchAnalyzeDisabled ? "disabled" : ""}>${batchAnalyzeLabel}</button>
-          <button id="database-batch-complete-button" class="database-action-button" type="button" ${state.batchAnalyzing || state.batchAnalysisPreviewing || !selectedTotalCount ? "disabled" : ""}>批量补齐</button>
-          <button id="database-research-export-button" class="database-action-button" type="button" ${state.batchAnalysisPreviewing || (!selectedTotalCount && !records.length) ? "disabled" : ""}>科研导出</button>
-          <button id="database-build-tree-button" class="database-action-button" type="button" ${state.batchAnalysisPreviewing || selectedTotalCount < 3 ? "disabled" : ""}>构建树</button>
-          <button id="database-gene-neighborhood-button" class="database-action-button" type="button" ${state.batchAnalysisPreviewing || !selectedTotalCount ? "disabled" : ""}>基因邻域</button>
+          <button id="database-batch-complete-button" class="database-action-button" type="button" ${state.batchAnalyzing || state.batchAnalysisPreviewing || (state.selectedAllMatching ? selectedTotalCount < 1 : !explicitSelectedCount) ? "disabled" : ""}>批量补齐</button>
+          <button id="database-research-export-button" class="database-action-button" type="button" ${state.batchAnalysisPreviewing || (!selectedTotalCount && !totalMatched) ? "disabled" : ""}>科研导出</button>
+          <button id="database-build-tree-button" class="database-action-button" type="button" ${state.batchAnalysisPreviewing || (state.selectedAllMatching ? selectedTotalCount < 3 : explicitSelectedCount < 3) ? "disabled" : ""}>构建树</button>
+          <button id="database-gene-neighborhood-button" class="database-action-button" type="button" ${state.batchAnalysisPreviewing || state.selectedAllMatching || !explicitSelectedCount ? "disabled" : ""}>基因邻域</button>
           <button id="database-clear-selection-button" class="database-action-button database-action-button-subtle" type="button" ${state.batchAnalysisPreviewing || !selectedTotalCount ? "disabled" : ""}>清除选择</button>
         </div>
       </div>
+      ${selectedAllMatchingNotice || selectAllMatchingPrompt}
       ${selectedRecords.length ? renderSelectedResearchWorkbench(selectedRecords) : ""}
-      <div class="database-table-frame">
+      <div class="database-table-frame" data-database-table-frame>
         <table class="database-table">
           <thead>
             <tr>
               <th class="database-select-col">
-                <label class="database-select-visible-control database-select-all-control" title="选择当前筛选结果">
-                  <input id="database-select-visible-samples" type="checkbox" ${allVisibleSelected ? "checked" : ""} ${state.batchAnalysisPreviewing || !selectableRecords.length ? "disabled" : ""}>
-                  <span>选择当前筛选</span>
+                <label class="database-select-visible-control database-select-all-control" title="选择当前页样本">
+                  <input id="database-select-visible-samples" type="checkbox" ${allVisibleSelected ? "checked" : ""} ${state.batchAnalysisPreviewing || !records.length ? "disabled" : ""}>
+                  <span>全选</span>
                 </label>
               </th>
               ${renderSortableHeader("sample", "样本")}
@@ -1656,27 +2190,46 @@ function renderRecords() {
               <th>操作</th>
             </tr>
           </thead>
-          <tbody>
-            ${renderedRecords.length ? renderedRecords.map(renderRecordRow).join("") : renderDatabaseEmptyRow(activeFilters.length)}
+          <tbody data-database-table-body>
+            ${renderDatabaseVirtualBody(renderedRecords, activeFilters)}
           </tbody>
         </table>
+        ${state.tableLoading && renderedRecords.length ? renderDatabaseTableOverlay() : ""}
       </div>
-      ${paged ? renderDatabasePager(state.tablePage, totalPages, records.length) : ""}
+      ${paged ? renderDatabasePager(state.tablePage, totalPages, totalMatched) : ""}
       ${activeFilters.length ? renderActiveFilterStrip(activeFilters) : ""}
     </div>
   `;
+
+  if (options.tableOnly) {
+    const tableShell = container.querySelector(".database-table-shell");
+    if (tableShell) {
+      tableShell.outerHTML = tableShellHtml;
+    } else {
+      renderCohortViews();
+      updateDatabaseClearFiltersButton();
+      container.innerHTML = `${state.analysisJob ? renderTaskCenterCard(state.analysisJob) : ""}${tableShellHtml}`;
+    }
+  } else {
+    renderCohortViews();
+    updateDatabaseClearFiltersButton();
+    container.innerHTML = `${state.analysisJob ? renderTaskCenterCard(state.analysisJob) : ""}${tableShellHtml}`;
+  }
 
   const selectVisible = $("#database-select-visible-samples");
   if (selectVisible) {
     selectVisible.indeterminate = someVisibleSelected;
     selectVisible.addEventListener("change", () => {
-      selectableRecords.forEach((record) => {
-        if (selectVisible.checked) {
-          state.selectedSampleKeys.add(record.sample_key);
+      if (selectVisible.checked) {
+        state.selectedAllMatching = false;
+        selectableRecords.forEach((record) => state.selectedSampleKeys.add(record.sample_key));
+      } else {
+        if (state.selectedAllMatching) {
+          clearDatabaseSelection();
         } else {
-          state.selectedSampleKeys.delete(record.sample_key);
+          selectableRecords.forEach((record) => state.selectedSampleKeys.delete(record.sample_key));
         }
-      });
+      }
       renderRecords();
     });
   }
@@ -1686,13 +2239,25 @@ function renderRecords() {
   $("#database-build-tree-button")?.addEventListener("click", openTreeModalForSelection);
   $("#database-gene-neighborhood-button")?.addEventListener("click", openGeneNeighborhoodModalForSelection);
   $("#database-clear-selection-button")?.addEventListener("click", () => {
+    clearDatabaseSelection();
+    renderRecords();
+  });
+  container.querySelector("[data-select-all-matching]")?.addEventListener("click", () => {
+    state.selectedAllMatching = true;
     state.selectedSampleKeys.clear();
+    state.pendingBatchAnalysisConfirmToken = "";
+    state.pendingBatchAnalysisConfirmLabel = "";
+    renderRecords();
+  });
+  container.querySelector("[data-clear-all-matching-selection]")?.addEventListener("click", () => {
+    clearDatabaseSelection();
     renderRecords();
   });
   container.querySelectorAll("[data-database-page]").forEach((button) => button.addEventListener("click", () => {
     const nextPage = Number(button.dataset.databasePage || state.tablePage);
     state.tablePage = Math.max(1, Math.min(totalPages, nextPage));
-    renderRecords();
+    resetDatabaseTableScroll();
+    loadRecords({ preserveScroll: true, showLoading: false, refreshSummary: false, refreshFacets: false, tableOnly: true });
   }));
   container.querySelectorAll("[data-clear-table-filter]").forEach((button) => {
     button.addEventListener("click", () => clearTableFilter(button.dataset.clearTableFilter, button.dataset.filterKey));
@@ -1707,7 +2272,7 @@ function renderRecords() {
         state.sortDirection = "asc";
       }
       resetDatabaseTableWindow();
-      renderRecords();
+      loadRecords({ preserveScroll: true, showLoading: false, refreshSummary: false, refreshFacets: false, tableOnly: true });
     });
   });
   container.querySelectorAll("[data-column-filter-toggle]").forEach((button) => {
@@ -1743,8 +2308,9 @@ function renderRecords() {
       }
       state.focusColumnFilter = key;
       state.activeColumnFilter = key;
+      clearDatabaseSelection();
       resetDatabaseTableWindow();
-      renderRecords();
+      scheduleDatabaseTableLoad({ preserveScroll: true, showLoading: false, refreshSummary: true, refreshFacets: false });
     });
   });
   if (state.focusColumnFilter) {
@@ -1754,18 +2320,8 @@ function renderRecords() {
     focused?.setSelectionRange?.(length, length);
     state.focusColumnFilter = "";
   }
-  container.querySelectorAll("[data-select-sample]").forEach((checkbox) => {
-    checkbox.addEventListener("change", (event) => {
-      const key = event.currentTarget.dataset.key;
-      if (event.currentTarget.checked) {
-        state.selectedSampleKeys.add(key);
-      } else {
-        state.selectedSampleKeys.delete(key);
-      }
-      renderRecords();
-    });
-  });
-  container.querySelectorAll("[data-action]").forEach((button) => button.addEventListener("click", handleRecordAction));
+  bindDatabaseTableRowEvents(container);
+  bindDatabaseTableVirtualScroll(container);
   bindAnalysisJobControlButtons(container);
 }
 
@@ -1868,6 +2424,9 @@ function saveCurrentCohortView() {
     search: state.search,
     archiveFilter: state.archiveFilter,
     columnFilters: { ...(state.columnFilters || {}) },
+    typingFilters: { ...(state.typingFilters || {}) },
+    qualityFilters: { ...(state.qualityFilters || {}) },
+    advancedFilter: normalizedAdvancedFilterState(),
     sortKey: state.sortKey,
     sortDirection: state.sortDirection,
     heatmapGroupMode: state.heatmapGroupMode,
@@ -1886,12 +2445,29 @@ async function applySelectedCohortView() {
   state.search = view.search || "";
   state.archiveFilter = view.archiveFilter || "";
   state.columnFilters = { ...(view.columnFilters || {}) };
+  state.typingFilters = {
+    mlstSt: String(view.typingFilters?.mlstSt || ""),
+    serotype: String(view.typingFilters?.serotype || ""),
+  };
+  state.qualityFilters = {
+    completenessMin: String(view.qualityFilters?.completenessMin || ""),
+    contaminationMax: String(view.qualityFilters?.contaminationMax || ""),
+  };
+  state.advancedFilter = {
+    logic: view.advancedFilter?.logic === "or" ? "or" : "and",
+    conditions: Array.isArray(view.advancedFilter?.conditions) ? view.advancedFilter.conditions : [],
+  };
   state.sortKey = view.sortKey || "updated_at";
   state.sortDirection = view.sortDirection === "asc" ? "asc" : "desc";
   state.heatmapGroupMode = view.heatmapGroupMode || "sample";
   state.researchCompareMode = view.researchCompareMode || "mlst";
   $("#database-search").value = state.search;
   $("#database-archive-filter-select").value = state.archiveFilter;
+  setValue("database-mlst-st-filter", state.typingFilters.mlstSt);
+  setValue("database-serotype-filter", state.typingFilters.serotype);
+  setValue("database-completeness-min", state.qualityFilters.completenessMin);
+  setValue("database-contamination-max", state.qualityFilters.contaminationMax);
+  renderAdvancedFilterBuilder();
   if (view.scope && view.scope !== state.scope) {
     state.scope = view.scope;
     $$(".database-library-tab").forEach((item) => item.classList.toggle("active", item.dataset.databaseLibrary === state.scope));
@@ -1899,9 +2475,7 @@ async function applySelectedCohortView() {
     await loadRecords();
     await loadLatestAnalysisJob();
   } else {
-    renderRecords();
-    renderStats();
-    renderReport();
+    await loadRecords({ preserveScroll: true, showLoading: false, refreshSummary: true, refreshFacets: false });
   }
   renderOperationResult("科研队列视图已恢复", `已切回“${view.name}”。`);
 }
@@ -1981,6 +2555,7 @@ function applySelectedResearchCohort() {
   const availableKeys = new Set(state.records.map((record) => record.sample_key));
   const sampleKeys = (cohort.sampleKeys || []).filter((key) => availableKeys.has(key));
   state.selectedSampleKeys = new Set(sampleKeys);
+  state.selectedAllMatching = false;
   renderRecords();
   renderOperationResult(
     "课题队列已恢复",
@@ -2079,13 +2654,15 @@ function renderSortableHeader(key, label) {
 
 function renderColumnFilterPopover(key, label) {
   const value = state.columnFilters?.[key] || "";
+  const filterLabel = columnFilterLabel(key);
+  const placeholder = key === "typing" ? "输入 ST 或血清型，例如 11、ST11、B" : "输入关键词筛选";
   return `
-    <div class="database-column-filter-popover" role="dialog" aria-label="筛选${escapeAttr(label)}">
+    <div class="database-column-filter-popover" role="dialog" aria-label="筛选${escapeAttr(filterLabel)}">
       <div class="database-column-filter-popover-head">
-        <strong>${escapeHtml(label)}</strong>
+        <strong>${escapeHtml(filterLabel)}</strong>
         <button type="button" data-column-filter-close="${escapeAttr(key)}" aria-label="关闭筛选">×</button>
       </div>
-      <input class="database-column-filter" data-column-filter="${escapeAttr(key)}" value="${escapeAttr(value)}" placeholder="输入关键词筛选">
+      <input class="database-column-filter" data-column-filter="${escapeAttr(key)}" value="${escapeAttr(value)}" placeholder="${escapeAttr(placeholder)}">
       <div class="database-column-filter-actions">
         <button type="button" data-clear-table-filter="column" data-filter-key="${escapeAttr(key)}">清除</button>
         <button type="button" data-column-filter-apply="${escapeAttr(key)}">完成</button>
@@ -2098,7 +2675,10 @@ function updateDatabaseClearFiltersButton() {
   const button = $("#database-clear-filters-button");
   if (!button) return;
   const hasColumnFilters = Object.values(state.columnFilters || {}).some((value) => String(value || "").trim());
-  const hasFilters = Boolean(state.search || state.archiveFilter || hasColumnFilters);
+  const hasTypingFilters = Object.values(state.typingFilters || {}).some((value) => String(value || "").trim());
+  const hasQualityFilters = Object.values(state.qualityFilters || {}).some((value) => String(value || "").trim());
+  const hasAdvancedFilters = normalizedAdvancedFilterState().conditions.length > 0;
+  const hasFilters = Boolean(state.search || state.archiveFilter || hasColumnFilters || hasTypingFilters || hasQualityFilters || hasAdvancedFilters);
   button.classList.toggle("hidden", !hasFilters);
 }
 
@@ -2113,6 +2693,89 @@ function renderDatabaseEmptyRow(hasFilters) {
         </div>
       </td>
     </tr>
+  `;
+}
+
+function renderDatabaseLoadingRow() {
+  return `
+    <tr class="database-empty-row">
+      <td colspan="7">
+        <div class="database-empty-state compact">
+          <strong>正在加载第 ${formatNumber(state.tablePage || 1)} 页</strong>
+          <span>只请求当前页样本，不刷新统计聚合。</span>
+        </div>
+      </td>
+    </tr>
+  `;
+}
+
+function renderDatabaseTableOverlay() {
+  return `
+    <div class="database-table-loading-overlay" aria-live="polite" aria-busy="true">
+      <div>
+        <span></span>
+        <strong>正在刷新表格</strong>
+        <em>保留当前视图，完成后只替换行数据</em>
+      </div>
+    </div>
+  `;
+}
+
+function bindDatabaseTableRowEvents(container) {
+  container.querySelectorAll("[data-select-sample]").forEach((checkbox) => {
+    checkbox.addEventListener("change", (event) => {
+      const key = event.currentTarget.dataset.key;
+      if (state.selectedAllMatching) {
+        clearDatabaseSelection();
+      }
+      if (event.currentTarget.checked) {
+        state.selectedSampleKeys.add(key);
+      } else {
+        state.selectedSampleKeys.delete(key);
+      }
+      renderRecords();
+    });
+  });
+  container.querySelectorAll("[data-action]").forEach((button) => button.addEventListener("click", handleRecordAction));
+}
+
+function bindDatabaseTableVirtualScroll(container) {
+  const frame = container.querySelector("[data-database-table-frame]");
+  if (!frame || !shouldVirtualizeDatabaseTable(state.records || [])) return;
+  frame.scrollTop = Math.max(0, Number(state.tableVirtualScrollTop || 0));
+  state.tableVirtualFrameHeight = frame.clientHeight || state.tableVirtualFrameHeight;
+  frame.addEventListener("scroll", () => {
+    state.tableVirtualScrollTop = frame.scrollTop;
+    state.tableVirtualFrameHeight = frame.clientHeight || state.tableVirtualFrameHeight;
+    if (state.tableVirtualAnimationFrame) return;
+    state.tableVirtualAnimationFrame = window.requestAnimationFrame(() => {
+      state.tableVirtualAnimationFrame = 0;
+      const body = frame.querySelector("[data-database-table-body]");
+      if (!body || state.tableLoading) return;
+      body.innerHTML = renderDatabaseVirtualBody(state.records || [], tableActiveFilters());
+      bindDatabaseTableRowEvents(frame);
+    });
+  }, { passive: true });
+}
+
+function renderSelectedAllMatchingNotice(totalMatched) {
+  return `
+    <div class="database-selection-scope-banner is-all-matching">
+      <strong>已选择当前筛选匹配的全部 ${formatNumber(totalMatched)} 条样本</strong>
+      <span>科研导出、构建树、批量分析和批量补齐都会由后端按当前筛选条件处理完整队列。</span>
+      <button class="database-action-button database-action-button-subtle" type="button" data-clear-all-matching-selection>取消全选</button>
+    </div>
+  `;
+}
+
+function renderSelectAllMatchingPrompt(pageCount, totalMatched) {
+  return `
+    <div class="database-selection-scope-banner">
+      <span>已选择本页 ${formatNumber(pageCount)} 条。</span>
+      <button class="database-action-button database-action-button-primary" type="button" data-select-all-matching>
+        选择全部匹配 ${formatNumber(totalMatched)} 条
+      </button>
+    </div>
   `;
 }
 
@@ -2131,6 +2794,13 @@ function renderDatabasePager(page, totalPages, totalCount) {
 
 function resetDatabaseTableWindow() {
   state.tablePage = 1;
+  resetDatabaseTableScroll();
+}
+
+function resetDatabaseTableScroll() {
+  state.tableVirtualScrollTop = 0;
+  const frame = document.querySelector("[data-database-table-frame]");
+  if (frame) frame.scrollTop = 0;
 }
 
 function renderActiveFilterStrip(filters) {
@@ -2158,6 +2828,26 @@ function tableActiveFilters() {
     if (!String(value || "").trim()) return;
     filters.push({ type: "column", key, label: `${columnFilterLabel(key)}：${value}` });
   });
+  if (String(state.typingFilters?.mlstSt || "").trim()) {
+    filters.push({ type: "typing", key: "mlstSt", label: `ST：${state.typingFilters.mlstSt}` });
+  }
+  if (String(state.typingFilters?.serotype || "").trim()) {
+    filters.push({ type: "typing", key: "serotype", label: `血清型：${state.typingFilters.serotype}` });
+  }
+  if (String(state.qualityFilters?.completenessMin || "").trim()) {
+    filters.push({ type: "quality", key: "completenessMin", label: `完整性 ≥ ${state.qualityFilters.completenessMin}` });
+  }
+  if (String(state.qualityFilters?.contaminationMax || "").trim()) {
+    filters.push({ type: "quality", key: "contaminationMax", label: `污染率 ≤ ${state.qualityFilters.contaminationMax}` });
+  }
+  const advancedFilter = normalizedAdvancedFilterState();
+  advancedFilter.conditions.forEach((condition, index) => {
+    filters.push({
+      type: "advanced",
+      key: String(index),
+      label: `${advancedFilter.logic === "or" ? "或" : "和"}：${advancedFilterField(condition.field).label} ${advancedFilterOp(condition.op).label}${["empty", "not_empty"].includes(condition.op) ? "" : ` ${condition.value}`}`,
+    });
+  });
   return filters;
 }
 
@@ -2176,12 +2866,46 @@ function clearTableFilter(type, key) {
     delete state.columnFilters[key];
     if (state.activeColumnFilter === key) state.activeColumnFilter = "";
   }
+  if (type === "typing" && key) {
+    if (key === "mlstSt") {
+      state.typingFilters.mlstSt = "";
+      setValue("database-mlst-st-filter", "");
+    }
+    if (key === "serotype") {
+      state.typingFilters.serotype = "";
+      setValue("database-serotype-filter", "");
+    }
+  }
+  if (type === "quality" && key) {
+    if (key === "completenessMin") {
+      state.qualityFilters.completenessMin = "";
+      setValue("database-completeness-min", "");
+    }
+    if (key === "contaminationMax") {
+      state.qualityFilters.contaminationMax = "";
+      setValue("database-contamination-max", "");
+    }
+  }
+  if (type === "advanced" && key !== undefined) {
+    const index = Number(key);
+    state.advancedFilter.conditions = (state.advancedFilter.conditions || []).filter((_, itemIndex) => itemIndex !== index);
+    renderAdvancedFilterBuilder();
+  }
   if (type === "all") {
     state.columnFilters = {};
     state.activeColumnFilter = "";
+    state.typingFilters = { mlstSt: "", serotype: "" };
+    state.qualityFilters = { completenessMin: "", contaminationMax: "" };
+    state.advancedFilter = { logic: "and", conditions: [] };
+    setValue("database-mlst-st-filter", "");
+    setValue("database-serotype-filter", "");
+    setValue("database-completeness-min", "");
+    setValue("database-contamination-max", "");
+    renderAdvancedFilterBuilder();
   }
+  clearDatabaseSelection();
   resetDatabaseTableWindow();
-  renderRecords();
+  loadRecords({ preserveScroll: true, showLoading: false, refreshSummary: true, refreshFacets: false });
 }
 
 function sortLabel() {
@@ -2193,7 +2917,7 @@ function columnFilterLabel(key) {
   return ({
     sample: "样本",
     species: "物种",
-    typing: "分型",
+    typing: "ST / 血清型",
     source: "来源",
     status: "状态",
     updated_at: "更新时间",
@@ -2213,8 +2937,13 @@ function renderRecordRow(record) {
   const metaTone = record.metadata_completion_tone || "warning";
   const metaClass = metaTone === "success" ? "is-success" : metaTone === "danger" ? "is-danger" : "is-warning";
   const canAnalyze = record.can_edit && record.final_fasta_path;
-  const isSelected = state.selectedSampleKeys.has(record.sample_key);
+  const isSelected = state.selectedAllMatching || state.selectedSampleKeys.has(record.sample_key);
   const analyzed = hasFastaAnalysis(record);
+  const sequenceMetrics = [record.total_length || record.genome_length, metric("Q30", record.q30_rate)].filter(Boolean).join(" · ");
+  const qualityMetrics = [
+    metric("Comp", formatPercentMetric(record.completeness)),
+    metric("Contam", formatPercentMetric(record.contamination)),
+  ].filter(Boolean);
   return `
     <tr>
       <td data-cell-role="selection" data-label="选择">
@@ -2233,7 +2962,8 @@ function renderRecordRow(record) {
       <td data-label="分型与质量">
         <div class="database-site-cell">
           <strong>${escapeHtml([record.mlst_st, record.serotype_result].filter(Boolean).join(" / ") || "-")}</strong>
-          <span>${escapeHtml([record.total_length || record.genome_length, metric("Q30", record.q30_rate), metric("完整性", record.completeness)].filter(Boolean).join(" · "))}</span>
+          ${sequenceMetrics ? `<span>${escapeHtml(sequenceMetrics)}</span>` : ""}
+          <span class="database-quality-metrics">${qualityMetrics.length ? qualityMetrics.map((item) => `<b>${escapeHtml(item)}</b>`).join("") : `<b>质量未填写</b>`}</span>
         </div>
       </td>
       <td data-label="采样主档">
@@ -2272,8 +3002,10 @@ function renderRecordRow(record) {
 }
 
 async function analyzeSelectedSamples() {
-  const selectedRecords = state.records.filter((record) => state.selectedSampleKeys.has(record.sample_key) && record.can_edit && record.final_fasta_path);
-  if (!selectedRecords.length) {
+  const usesFilteredSelection = Boolean(state.selectedAllMatching);
+  const selectedRecords = usesFilteredSelection ? [] : state.records.filter((record) => state.selectedSampleKeys.has(record.sample_key) && record.can_edit && record.final_fasta_path);
+  const selectedCount = usesFilteredSelection ? Number(state.tableTotal || 0) : selectedRecords.length;
+  if (!selectedCount) {
     renderOperationError("批量分析失败", "请先选择至少一个可分析样本。");
     return;
   }
@@ -2283,7 +3015,10 @@ async function analyzeSelectedSamples() {
   }
   if (state.batchAnalysisPreviewing) return;
   const sampleKeys = selectedRecords.map((record) => record.sample_key);
-  const selectionToken = batchAnalysisSelectionToken(selectedRecords);
+  const selectionToken = usesFilteredSelection ? filteredSelectionToken("analysis") : batchAnalysisSelectionToken(selectedRecords);
+  const selectionPayload = usesFilteredSelection
+    ? buildSampleQueryPayload({ page: 1, selection_scope: "filtered", sample_keys: [] })
+    : { sample_keys: sampleKeys, selection_scope: "explicit" };
   try {
     if (state.pendingBatchAnalysisConfirmToken !== selectionToken) {
       state.pendingBatchAnalysisConfirmToken = "";
@@ -2292,14 +3027,14 @@ async function analyzeSelectedSamples() {
       renderRecords();
       renderBatchAnalysisPrecheckProgress({
         status: "queued",
-        total: selectedRecords.length,
+        total: selectedCount,
         completed: 0,
-        message: "正在提交批量预检任务",
+        message: usesFilteredSelection ? "正在按当前筛选全集提交批量预检任务" : "正在提交批量预检任务",
       });
       const previewJob = await requestJson("/api/database/analysis-jobs/preview", {
         method: "POST",
         body: {
-          sample_keys: sampleKeys,
+          ...selectionPayload,
           skip_serotype: false,
         },
       });
@@ -2315,8 +3050,8 @@ async function analyzeSelectedSamples() {
     const job = await requestJson("/api/database/analysis-jobs", {
       method: "POST",
       body: {
+        ...selectionPayload,
         scope: state.scope,
-        sample_keys: sampleKeys,
         thread: 6,
         run_pipeline: true,
       },
@@ -2324,7 +3059,7 @@ async function analyzeSelectedSamples() {
     state.analysisJob = job;
     state.batchAnalyzing = true;
     state.analysisJobCompletedSeen = Number(job.completed || 0);
-    state.selectedSampleKeys.clear();
+    clearDatabaseSelection();
     renderRecords();
     renderAnalysisJobProgress(job);
     startAnalysisJobPolling(job.job_id);
@@ -2401,6 +3136,17 @@ function batchAnalysisConfirmLabel(preview) {
 
 function batchAnalysisSelectionToken(records) {
   return records.map((record) => record.sample_key).sort().join("\n");
+}
+
+function filteredSelectionToken(kind = "filtered") {
+  const payload = buildSampleQueryPayload({ page: 1, selection_scope: "filtered" });
+  return `${kind}:${JSON.stringify({
+    scope: payload.scope,
+    search: payload.search,
+    sort: payload.sort,
+    filters: payload.filters,
+    total: state.tableTotal,
+  })}`;
 }
 
 function renderSelectedResearchWorkbench(records) {
@@ -2705,8 +3451,10 @@ function groupBatchAnalysisPreviewItems(items) {
 }
 
 function openBatchCompleteModal() {
-  const selectedRecords = state.records.filter((record) => state.selectedSampleKeys.has(record.sample_key) && record.can_edit);
-  if (!selectedRecords.length) {
+  const usesFilteredSelection = Boolean(state.selectedAllMatching);
+  const selectedRecords = usesFilteredSelection ? [] : state.records.filter((record) => state.selectedSampleKeys.has(record.sample_key) && record.can_edit);
+  const selectedCount = usesFilteredSelection ? Number(state.tableTotal || 0) : selectedRecords.length;
+  if (!selectedCount) {
     renderOperationError("批量补齐失败", "请先选择至少一个可编辑样本。");
     return;
   }
@@ -2714,15 +3462,20 @@ function openBatchCompleteModal() {
   const missingRequired = selectedRecords.filter((record) => record.metadata_completion_status === "missing_required").length;
   const missingTyping = selectedRecords.filter((record) => !normalizeTypingLabel(record.mlst_st, "") || !normalizeTypingLabel(record.serotype_result, "")).length;
   const missingDate = selectedRecords.filter((record) => !String(record.collection_date || "").trim()).length;
+  const summaryTitle = usesFilteredSelection ? `将按当前筛选更新 ${formatNumber(selectedCount)} 个匹配样本` : `将更新 ${selectedRecords.length} 个样本`;
+  const summaryBody = usesFilteredSelection
+    ? treeFilteredSelectionSummary()
+    : `${selectedRecords.slice(0, 5).map((record) => record.sample_name || record.sample_key).join("、")}${selectedRecords.length > 5 ? ` 等 ${selectedRecords.length} 个` : ""}`;
   $("#database-batch-complete-summary").innerHTML = `
     <div class="database-batch-complete-summary-main">
-      <strong>将更新 ${selectedRecords.length} 个样本</strong>
-      <span>${escapeHtml(selectedRecords.slice(0, 5).map((record) => record.sample_name || record.sample_key).join("、"))}${selectedRecords.length > 5 ? ` 等 ${selectedRecords.length} 个` : ""}</span>
+      <strong>${escapeHtml(summaryTitle)}</strong>
+      <span>${escapeHtml(summaryBody)}</span>
     </div>
     <div class="database-batch-complete-kpis">
-      <article><span>缺关键字段</span><strong>${missingRequired}</strong></article>
-      <article><span>缺分型</span><strong>${missingTyping}</strong></article>
-      <article><span>缺日期</span><strong>${missingDate}</strong></article>
+      <article><span>更新范围</span><strong>${usesFilteredSelection ? "全部匹配" : "勾选样本"}</strong></article>
+      <article><span>缺关键字段</span><strong>${usesFilteredSelection ? "-" : missingRequired}</strong></article>
+      <article><span>缺分型</span><strong>${usesFilteredSelection ? "-" : missingTyping}</strong></article>
+      <article><span>缺日期</span><strong>${usesFilteredSelection ? "-" : missingDate}</strong></article>
     </div>
   `;
   openModal($("#database-batch-complete-modal"));
@@ -2730,8 +3483,10 @@ function openBatchCompleteModal() {
 
 async function submitBatchCompleteForm(event) {
   event.preventDefault();
-  const selectedRecords = state.records.filter((record) => state.selectedSampleKeys.has(record.sample_key) && record.can_edit);
-  if (!selectedRecords.length) {
+  const usesFilteredSelection = Boolean(state.selectedAllMatching);
+  const selectedRecords = usesFilteredSelection ? [] : state.records.filter((record) => state.selectedSampleKeys.has(record.sample_key) && record.can_edit);
+  const selectedCount = usesFilteredSelection ? Number(state.tableTotal || 0) : selectedRecords.length;
+  if (!selectedCount) {
     renderOperationError("批量补齐失败", "请先选择至少一个可编辑样本。");
     return;
   }
@@ -2754,7 +3509,9 @@ async function submitBatchCompleteForm(event) {
   const result = await requestJson("/api/database/samples/batch-update", {
     method: "POST",
     body: {
-      sample_keys: selectedRecords.map((record) => record.sample_key),
+      ...(usesFilteredSelection
+        ? buildSampleQueryPayload({ page: 1, selection_scope: "filtered", sample_keys: [] })
+        : { sample_keys: selectedRecords.map((record) => record.sample_key), selection_scope: "explicit" }),
       fields,
       custom_metadata_json: metadataItems,
     },
@@ -2762,7 +3519,7 @@ async function submitBatchCompleteForm(event) {
   closeModal($("#database-batch-complete-modal"));
   renderOperationResult(
     "批量补齐完成",
-    `已更新 ${result.updated_count || 0} / ${result.selected_count || selectedRecords.length} 个样本。`,
+    `已更新 ${result.updated_count || 0} / ${result.selected_count || selectedCount} 个样本。`,
   );
   await loadRecords({ preserveScroll: true });
 }
@@ -2784,33 +3541,40 @@ function metadataBatchItem(key, label, type, itemValue) {
   return { key, label, type, value: text, options: [] };
 }
 
-function exportResearchCohortPackage() {
-  const selectedRecords = state.records.filter((record) => state.selectedSampleKeys.has(record.sample_key));
-  const records = selectedRecords.length ? selectedRecords : state.currentVisibleRecords;
-  if (!records.length) {
+async function exportResearchCohortPackage() {
+  if (!state.selectedAllMatching && !state.selectedSampleKeys.size && !Number(state.tableTotal || 0)) {
     renderOperationError("科研导出失败", "请先筛选或选择至少一个样本。");
     return;
   }
-  const stamp = compactDateStamp();
-  const scopeLabel = selectedRecords.length ? "selected" : "filtered";
-  const prefix = safeDownloadName(`research_cohort_${scopeLabel}_${stamp}`);
-  const table = researchCohortTable(records);
-  const fastaTable = researchFastaManifest(records);
-  const geneLongTable = researchGeneHitsLongTable(records);
-  const mutationLongTable = researchAmrMutationsLongTable(records);
-  const groupTables = researchGroupComparisonTables(records);
-  const dictionaryTable = researchVariableDictionary(table, fastaTable, geneLongTable, mutationLongTable);
-  const files = [
-    { name: `${prefix}_sample_master.csv`, content: rowsToCsv(table.rows, table.keys, table.labels) },
-    { name: `${prefix}_fasta_manifest.csv`, content: rowsToCsv(fastaTable.rows, fastaTable.keys, fastaTable.labels) },
-    { name: `${prefix}_gene_hits_long.csv`, content: rowsToCsv(geneLongTable.rows, geneLongTable.keys, geneLongTable.labels) },
-    { name: `${prefix}_amr_mutations_long.csv`, content: rowsToCsv(mutationLongTable.rows, mutationLongTable.keys, mutationLongTable.labels) },
-    ...groupTables.map((groupTable) => ({ name: `${prefix}_${groupTable.file}`, content: rowsToCsv(groupTable.rows, groupTable.keys, groupTable.labels) })),
-    { name: `${prefix}_variable_dictionary.csv`, content: rowsToCsv(dictionaryTable.rows, dictionaryTable.keys, dictionaryTable.labels) },
-    { name: `${prefix}_README.txt`, content: researchCohortReadme(records, selectedRecords.length ? "勾选样本" : "当前筛选结果", groupTables) },
-  ];
-  downloadClientBlob(createZipBlob(files), `${prefix}.zip`);
-  renderOperationResult("科研队列已导出", `已打包 ${records.length} 个样本的主档表、长表、FASTA 清单和说明文件。`);
+  const payload = buildSampleQueryPayload({
+    page: 1,
+    selected_sample_keys: state.selectedAllMatching ? [] : [...state.selectedSampleKeys],
+  });
+  const job = await requestJson("/api/database/exports", { method: "POST", body: payload });
+  renderOperationResult("科研导出任务已创建", "后端正在按当前筛选条件生成 zip，完成后会自动下载。");
+  pollDatabaseExportJob(job.job_id);
+}
+
+function pollDatabaseExportJob(jobId) {
+  if (!jobId) return;
+  if (state.exportJobPoller) window.clearInterval(state.exportJobPoller);
+  const tick = async () => {
+    const job = await requestJson(`/api/database/exports/${encodeURIComponent(jobId)}`);
+    if (job.status === "completed") {
+      window.clearInterval(state.exportJobPoller);
+      state.exportJobPoller = null;
+      renderOperationResult("科研导出完成", job.filename ? `已生成 ${job.filename}，正在下载。` : "导出文件已生成，正在下载。");
+      window.open(job.download_url || `/api/database/exports/${encodeURIComponent(jobId)}/download`, "_blank", "noopener");
+      return;
+    }
+    if (job.status === "failed") {
+      window.clearInterval(state.exportJobPoller);
+      state.exportJobPoller = null;
+      renderOperationError("科研导出失败", job.error || job.message || "后端导出任务失败。");
+    }
+  };
+  tick();
+  state.exportJobPoller = window.setInterval(tick, 1500);
 }
 
 function researchCohortTable(records) {
@@ -3146,22 +3910,37 @@ function splitResearchList(value) {
 }
 
 function openTreeModalForSelection() {
-  const selectedRecords = state.records.filter((record) => state.selectedSampleKeys.has(record.sample_key) && record.final_fasta_path);
-  if (selectedRecords.length < 3) {
+  const usesFilteredSelection = Boolean(state.selectedAllMatching);
+  const selectedRecords = usesFilteredSelection ? [] : state.records.filter((record) => state.selectedSampleKeys.has(record.sample_key) && record.final_fasta_path);
+  const sampleCount = usesFilteredSelection ? Number(state.tableTotal || 0) : selectedRecords.length;
+  if (sampleCount < 3) {
     renderOperationError("构建树失败", "构建进化树至少需要 3 个有 fasta 的样本。");
     return;
   }
+  state.treeBuildUsesFilteredSelection = usesFilteredSelection;
   const summary = $("#database-tree-selected-summary");
   if (summary) {
-    const names = selectedRecords.map((record) => record.sample_name);
-    summary.innerHTML = `
-      <strong>已选择 ${selectedRecords.length} 个样本</strong>
-      <span>${escapeHtml(names.slice(0, 5).join("、"))}${selectedRecords.length > 5 ? ` 等 ${selectedRecords.length} 个` : ""}</span>
-      ${selectedRecords.length > 5 ? `<details><summary>展开查看全部样本</summary><p>${escapeHtml(names.join("、"))}</p></details>` : ""}
-    `;
+    if (usesFilteredSelection) {
+      summary.innerHTML = `
+        <strong>当前筛选匹配 ${formatNumber(sampleCount)} 个样本</strong>
+        <span>${escapeHtml(treeFilteredSelectionSummary())}</span>
+      `;
+    } else {
+      const names = selectedRecords.map((record) => record.sample_name);
+      summary.innerHTML = `
+        <strong>已选择 ${selectedRecords.length} 个样本</strong>
+        <span>${escapeHtml(names.slice(0, 5).join("、"))}${selectedRecords.length > 5 ? ` 等 ${selectedRecords.length} 个` : ""}</span>
+        ${selectedRecords.length > 5 ? `<details><summary>展开查看全部样本</summary><p>${escapeHtml(names.join("、"))}</p></details>` : ""}
+      `;
+    }
   }
   resetTreeParameters();
   openModal($("#database-tree-modal"));
+}
+
+function treeFilteredSelectionSummary() {
+  const filters = tableActiveFilters().map((item) => item.label);
+  return filters.length ? filters.join("；") : "全部当前可见样本；后端会自动排除没有 final fasta 的样本。";
 }
 
 function resetTreeParameters() {
@@ -3181,7 +3960,123 @@ function resetTreeParameters() {
   const mlMethod = document.querySelector('input[name="database_tree_method"][value="ml"]');
   if (mlMethod) mlMethod.checked = true;
   setValue("database_tree_label", defaultTreeLabel());
+  state.treeAnnotationFields = defaultTreeAnnotationFields();
+  renderTreeAnnotationControls();
   updateTreeModeUI();
+}
+
+function defaultTreeAnnotationFields() {
+  return [
+    { key: "mlst_st", label: "ST" },
+    { key: "serotype", label: "血清型" },
+    { key: "source", label: "来源" },
+  ];
+}
+
+function treeAnnotationCatalog() {
+  const treeOnlyFields = [
+    { key: "mlst_st", label: "ST" },
+    { key: "serotype", label: "血清型" },
+    { key: "source", label: "来源" },
+    { key: "sample", label: "样本名称" },
+    { key: "genome_id", label: "基因组编号" },
+  ];
+  const fields = [...treeOnlyFields, ...advancedFilterFields(), ...treeGeneAnnotationFields()];
+  const seen = new Set();
+  return fields.filter((field) => {
+    const key = String(field?.key || "").trim();
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }).map((field) => ({ key: field.key, label: field.label || field.key }));
+}
+
+function treeGeneAnnotationFields() {
+  const records = treeAnnotationSourceRecords();
+  const counts = new Map();
+  records.forEach((record) => {
+    treeRecordGenes(record).forEach((gene) => counts.set(gene, (counts.get(gene) || 0) + 1));
+  });
+  return Array.from(counts.entries())
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "zh-Hans-CN"))
+    .map(([gene]) => ({ key: `gene:${gene}`, label: `基因 ${gene}` }));
+}
+
+function treeAnnotationSourceRecords() {
+  const selected = state.records.filter((record) => state.selectedSampleKeys.has(record.sample_key));
+  return selected.length ? selected : (state.currentVisibleRecords?.length ? state.currentVisibleRecords : state.records);
+}
+
+function treeRecordGenes(record) {
+  const metadataItems = parseArray(record.custom_metadata_json);
+  const genes = [
+    ...researchGeneList(record.resistance_gene_hits, metadataItems, "analysis_resistance_genes_json"),
+    ...researchGeneList(record.virulence_gene_hits, metadataItems, "analysis_virulence_genes_json"),
+    ...pubmlstAlleleSummaryGenes(metadataValue(metadataItems, "analysis_pubmlst_allele_hits")),
+  ];
+  return unique(genes.map((gene) => String(gene || "").trim()).filter(Boolean));
+}
+
+function pubmlstAlleleSummaryGenes(value) {
+  return splitResearchList(stripUiSummarySuffix(value))
+    .map((item) => String(item || "").split(":", 1)[0].replace(/^'/, "").trim())
+    .filter(Boolean);
+}
+
+function normalizeTreeAnnotationFields(items, { allowEmpty = false } = {}) {
+  const catalog = new Map(treeAnnotationCatalog().map((item) => [item.key, item]));
+  const selected = [];
+  const seen = new Set();
+  (Array.isArray(items) ? items : []).forEach((item) => {
+    const key = String(item?.key || item || "").trim();
+    if (!key || seen.has(key) || !catalog.has(key)) return;
+    selected.push({ key, label: catalog.get(key).label || key });
+    seen.add(key);
+  });
+  if (selected.length) return selected.slice(0, 12);
+  return allowEmpty ? [] : defaultTreeAnnotationFields();
+}
+
+function renderTreeAnnotationControls() {
+  state.treeAnnotationFields = normalizeTreeAnnotationFields(state.treeAnnotationFields);
+  const picker = $("#database_tree_annotation_picker");
+  const list = $("#database-tree-annotation-list");
+  const selectedKeys = new Set(state.treeAnnotationFields.map((item) => item.key));
+  if (list) {
+    list.innerHTML = state.treeAnnotationFields.map((item) => `
+      <span class="database-tree-annotation-chip">
+        ${escapeHtml(item.label)}
+        <button type="button" title="移除 ${escapeAttr(item.label)}" data-tree-annotation-remove="${escapeAttr(item.key)}">×</button>
+      </span>
+    `).join("") || `<span class="database-tree-annotation-empty">不展示注释字段</span>`;
+  }
+  if (picker) {
+    const available = treeAnnotationCatalog().filter((item) => !selectedKeys.has(item.key));
+    picker.innerHTML = `<option value="">追加注释字段...</option>${available.map((item) => `<option value="${escapeAttr(item.key)}">${escapeHtml(item.label)}</option>`).join("")}`;
+    picker.disabled = state.treeAnnotationFields.length >= 12 || !available.length;
+    picker.value = "";
+  }
+}
+
+function handleTreeAnnotationPickerChange(event) {
+  const key = String(event.target.value || "").trim();
+  if (!key) return;
+  const item = treeAnnotationCatalog().find((field) => field.key === key);
+  if (item) {
+    state.treeAnnotationFields = normalizeTreeAnnotationFields([...state.treeAnnotationFields, item], { allowEmpty: true });
+    renderTreeAnnotationControls();
+  }
+  event.target.value = "";
+}
+
+function handleTreeAnnotationListClick(event) {
+  const button = event.target.closest("[data-tree-annotation-remove]");
+  if (!button) return;
+  state.treeAnnotationFields = normalizeTreeAnnotationFields(
+    state.treeAnnotationFields.filter((item) => item.key !== button.dataset.treeAnnotationRemove),
+    { allowEmpty: true },
+  );
+  renderTreeAnnotationControls();
 }
 
 function currentTreeSelection() {
@@ -3215,8 +4110,10 @@ function treeCombinationLabel(treeDataMode, treeMethod) {
 
 async function submitTreeForm(event) {
   event.preventDefault();
-  const selectedRecords = state.records.filter((record) => state.selectedSampleKeys.has(record.sample_key) && record.final_fasta_path);
-  if (selectedRecords.length < 3) {
+  const usesFilteredSelection = Boolean(state.treeBuildUsesFilteredSelection || state.selectedAllMatching);
+  const selectedRecords = usesFilteredSelection ? [] : state.records.filter((record) => state.selectedSampleKeys.has(record.sample_key) && record.final_fasta_path);
+  const sampleCount = usesFilteredSelection ? Number(state.tableTotal || 0) : selectedRecords.length;
+  if (sampleCount < 3) {
     closeModal($("#database-tree-modal"));
     renderOperationError("构建树失败", "构建进化树至少需要 3 个有 fasta 的样本。");
     return;
@@ -3232,12 +4129,14 @@ async function submitTreeForm(event) {
   const seed = treeMethod === "mst" ? value("database_tree_mst_seed") : value("database_tree_seed");
   const mstDistanceSource = treeDataMode === "locus" ? "locus_sequence" : (value("database_tree_mst_distance") || "snp_distance_matrix");
   const mstAlgorithm = value("database_tree_mst_algorithm") || "MSTreeV2";
+  const annotationFields = normalizeTreeAnnotationFields(state.treeAnnotationFields, { allowEmpty: true });
   if (treeDataMode === "locus" && !locus) {
     renderOperationError("构建树失败", "按 locus 建树必须填写 locus 名称。");
     return;
   }
   const confirmed = await confirmTreeBuild({
-    sampleCount: selectedRecords.length,
+    sampleCount,
+    selectionScopeLabel: usesFilteredSelection ? "当前筛选匹配" : "已勾选样本",
     treeDataMode,
     treeMethod,
     locus,
@@ -3248,16 +4147,20 @@ async function submitTreeForm(event) {
     seed,
     mstDistanceSource,
     mstAlgorithm,
+    annotationFields,
   });
   if (!confirmed) return;
   const submitButton = $("#submit-database-tree");
   clearDatabaseOperationResult();
   if (submitButton) submitButton.disabled = true;
   try {
+    const selectionPayload = usesFilteredSelection
+      ? buildSampleQueryPayload({ page: 1, selection_scope: "filtered", sample_keys: [] })
+      : { sample_keys: selectedRecords.map((record) => record.sample_key), selection_scope: "explicit" };
     const job = await requestJson("/api/database/tree", {
       method: "POST",
       body: {
-        sample_keys: selectedRecords.map((record) => record.sample_key),
+        ...selectionPayload,
         tree_data_mode: treeDataMode,
         tree_method: treeMethod,
         locus_name: locus,
@@ -3272,6 +4175,7 @@ async function submitTreeForm(event) {
         seed,
         mst_distance_source: mstDistanceSource,
         mst_algorithm: mstAlgorithm,
+        annotation_fields: annotationFields,
       },
     });
     closeModal($("#database-tree-modal"));
@@ -3298,13 +4202,18 @@ function confirmTreeBuild(config) {
   const output = config.treeMethod === "mst"
     ? (config.treeDataMode === "locus" ? "MST 图、Newick、locus alignment、GrapeTree 日志" : "MST 图、Newick、alignment、GrapeTree 日志")
     : "Newick 树文件、alignment、IQ-TREE 日志、元数据";
+  const annotationText = (config.annotationFields || []).length
+    ? config.annotationFields.map((item) => item.label || item.key).join("、")
+    : "不展示";
   summary.innerHTML = `
     <dl>
+      <div><dt>样本范围</dt><dd>${escapeHtml(config.selectionScopeLabel || "已勾选样本")}</dd></div>
       <div><dt>样本数</dt><dd>${escapeHtml(String(config.sampleCount || 0))} 个</dd></div>
       <div><dt>数据来源</dt><dd>${escapeHtml(dataSource)}</dd></div>
       <div><dt>构树方法</dt><dd>${escapeHtml(method)}</dd></div>
       <div><dt>方法参数</dt><dd>${escapeHtml(methodDetail)}</dd></div>
       <div><dt>线程</dt><dd>${escapeHtml(config.threads || "AUTO")}</dd></div>
+      <div><dt>注释字段</dt><dd>${escapeHtml(annotationText)}</dd></div>
       <div><dt>树名称</dt><dd>${escapeHtml(config.label || "-")}</dd></div>
       <div><dt>结果文件</dt><dd>${escapeHtml(output)}</dd></div>
     </dl>
@@ -4373,7 +5282,41 @@ async function pollTreeJob(jobId) {
 }
 
 function isTreeJobActive(job) {
-  return job && ["queued", "running"].includes(job.status);
+  return job && ["queued", "running", "cancelling"].includes(job.status);
+}
+
+async function loadActiveTreeJob() {
+  try {
+    const data = await requestJson("/api/database/tree-jobs/active");
+    const job = data.job || null;
+    if (!job) return;
+    state.treeJob = job;
+    renderTreeJobProgress(job);
+    if (isTreeJobActive(job)) startTreeJobPolling(job.job_id);
+  } catch {
+    // Active-job recovery is opportunistic; history loading still carries the page.
+  }
+}
+
+async function cancelTreeJob(jobId) {
+  if (!jobId) return;
+  const button = $(`[data-tree-job-cancel="${CSS.escape(jobId)}"]`);
+  if (button) {
+    button.disabled = true;
+    button.textContent = "停止中";
+  }
+  try {
+    const job = await requestJson(`/api/database/tree-jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST", body: {} });
+    state.treeJob = job;
+    renderTreeJobProgress(job);
+    if (isTreeJobActive(job)) startTreeJobPolling(job.job_id);
+  } catch (error) {
+    showToast(error.message || "停止进化树任务失败");
+    if (button) {
+      button.disabled = false;
+      button.textContent = "停止任务";
+    }
+  }
 }
 
 function renderTreeJobProgress(job) {
@@ -4402,6 +5345,11 @@ function renderTreeJobProgress(job) {
     target.innerHTML = renderTreeJobCard("running", `${comboLabel}后台构建中`, `${job.message || "任务进行中"}。${parameterText}`, job, []);
     return;
   }
+  if (job.status === "cancelled") {
+    target.className = "database-tree-job-list";
+    target.innerHTML = renderTreeJobCard("cancelled", `${comboLabel}已停止`, job.message || "任务已停止，没有生成结果。", job, []);
+    return;
+  }
   if (job.status === "failed") {
     target.className = "database-tree-job-list";
     target.innerHTML = renderTreeJobCard("failed", `${comboLabel}构建失败`, job.error || job.message || "请检查样本、locus、IQ-TREE 或 GrapeTree 参数。", job, []);
@@ -4416,7 +5364,7 @@ function renderTreeJobProgress(job) {
       ? `纳入 ${result.sample_count || job.sample_count || 0} 个样本。GrapeTree ${resultParameters.mst_algorithm || parameters.mst_algorithm || "MSTreeV2"}，距离来源 ${mstDistanceSourceLabel(resultParameters.mst_distance_source || parameters.mst_distance_source, result.tree_data_mode || result.mode || treeDataMode)}，线程 ${resultParameters.threads || parameters.threads || "AUTO"}。`
       : `纳入 ${result.sample_count || job.sample_count || 0} 个样本。模型 ${resultParameters.model || parameters.model || "GTR+G"}，Bootstrap ${resultParameters.bootstrap || "不计算"}，线程 ${resultParameters.threads || parameters.threads || "AUTO"}。`,
     [
-      result.grapetree_url ? { label: "打开 Grapetree 预览", href: result.grapetree_url, primary: true } : null,
+      result.grapetree_url ? { label: "打开树预览", href: result.grapetree_url, primary: true } : null,
       result.newick_url ? { label: "下载 Newick", href: result.newick_url, newTab: true } : null,
       result.metadata_url ? { label: "下载元数据", href: result.metadata_url, newTab: true } : null,
     ].filter(Boolean),
@@ -4427,7 +5375,7 @@ function renderTreeJobProgress(job) {
 function renderTreeJobCard(status, title, message, actionsOrJob, maybeActions) {
   const job = Array.isArray(actionsOrJob) ? maybeActions : actionsOrJob;
   const actions = Array.isArray(actionsOrJob) ? actionsOrJob : (maybeActions || []);
-  const statusLabel = status === "running" ? "运行中" : status === "failed" ? "失败" : "已完成";
+  const statusLabel = status === "running" ? (job?.status === "cancelling" ? "停止中" : "运行中") : status === "failed" ? "失败" : status === "cancelled" ? "已停止" : "已完成";
   const progress = status === "completed" ? 100 : Math.max(0, Math.min(100, Number(job?.progress || 0)));
   const bootstrapCurrent = Number(job?.bootstrap_current || 0);
   const bootstrapTotal = Number(job?.bootstrap_total || 0);
@@ -4449,6 +5397,7 @@ function renderTreeJobCard(status, title, message, actionsOrJob, maybeActions) {
         ${job?.log_line ? `<code>${escapeHtml(job.log_line)}</code>` : ""}
         ${job?.sample_count ? `<span>${escapeHtml(`样本 ${job.sample_count} 个 · 任务 ${job.job_id || ""}`)}</span>` : ""}
       </div>
+      ${status === "running" && job?.job_id ? `<div class="database-tree-history-actions"><button class="danger" type="button" data-tree-job-cancel="${escapeAttr(job.job_id)}"${job.status === "cancelling" ? " disabled" : ""}>${job.status === "cancelling" ? "停止中" : "停止任务"}</button></div>` : ""}
       ${actions.length ? `<div class="database-tree-history-actions">${actions.map((action) => `<a class="${action.primary ? "primary" : ""}" href="${escapeAttr(action.href)}"${action.newTab ? ` target="_blank" rel="noopener"` : ""}>${escapeHtml(action.label)}</a>`).join("")}</div>` : ""}
     </article>
   `;
@@ -4461,12 +5410,16 @@ function stageLabel(stage) {
     alignment: "序列比对",
     profile: "生成 profile",
     grapetree: "运行 GrapeTree",
+    snippy: "运行 snippy",
+    snippy_core: "生成核心 SNP",
     iqtree: "启动 IQ-TREE",
     model: "模型评估",
     tree_search: "树搜索",
     bootstrap: "Bootstrap",
     finalizing: "整理结果",
     completed: "已完成",
+    cancelling: "停止中",
+    cancelled: "已停止",
     failed: "失败",
   }[stage] || "运行中");
 }
@@ -4581,7 +5534,7 @@ function renderTreeRunCard(item) {
         ${item.note ? `<p>${escapeHtml(item.note)}</p>` : ""}
       </div>
       <div class="database-tree-history-actions">
-        <a class="primary" href="${escapeAttr(item.grapetree_url)}">打开</a>
+        <a class="primary" href="${escapeAttr(item.grapetree_url)}" data-tree-run-open="${escapeAttr(item.tree_id)}">打开</a>
         <a href="${escapeAttr(item.newick_url)}" target="_blank" rel="noopener">Newick</a>
         <a href="${escapeAttr(item.metadata_url)}" target="_blank" rel="noopener">元数据</a>
         <button class="danger" type="button" data-tree-run-delete="${escapeAttr(item.tree_id)}">删除</button>
@@ -6016,20 +6969,20 @@ function collectSampleEditPayload() {
 }
 
 function renderStats() {
-  const records = filteredRecords();
-  const speciesCount = unique(records.map((item) => item.species_name || item.mlst_species_name).filter(Boolean)).length;
-  const complete = records.filter((item) => item.metadata_completion_status === "complete").length;
-  const missingRequired = records.filter((item) => item.metadata_completion_status === "missing_required").length;
-  const resistanceGenes = topGenes(records, "resistance_gene_hits", 14);
-  const amrMutations = topGenes(records, "amr_mutation_hits", 14, parseAmrMutationList);
-  const virulenceGenes = topGenes(records, "virulence_gene_hits", 14);
-  const alerts = buildSurveillanceAlerts(records, missingRequired, resistanceGenes, virulenceGenes);
+  const summary = state.sampleSummary || {};
+  const total = Number(summary.total || 0);
+  const complete = Number(summary.metadata_complete || 0);
+  const missingRequired = Number(summary.missing_required || 0);
+  const analyzed = Number(summary.analyzed || 0);
+  const speciesCount = Number(summary.species_count || 0);
+  const alerts = buildServerSummaryAlerts(summary);
 
   $("#database-surveillance-brief").innerHTML = `
-    <article><span>当前范围</span><strong>${state.scope === "main" ? "主数据库" : "个人数据库"}</strong><p>共 ${records.length} 条样本记录</p></article>
+    <article><span>当前范围</span><strong>${state.scope === "main" ? "主数据库" : "个人数据库"}</strong><p>共 ${total} 条匹配样本记录</p></article>
   `;
   $("#database-surveillance-kpis").innerHTML = [
-    ["样本总数", records.length],
+    ["样本总数", total],
+    ["已分析", analyzed],
     ["病原物种", speciesCount],
     ["主档完整", complete],
     ["缺关键字段", missingRequired],
@@ -6037,14 +6990,45 @@ function renderStats() {
 
   $("#database-monitor-content").innerHTML = `
     ${renderSurveillanceAlertStrip(alerts)}
-    ${renderResearchComparePanel(records)}
-    ${renderResearchQuestionPanel(records, resistanceGenes, amrMutations, virulenceGenes)}
-    ${renderCohortQcPanel(records)}
-    ${renderStackedTypingChart("MLST 分型堆积图", records, (item) => normalizeTypingLabel(item.mlst_st, "未分型"), "按科室/病区堆积显示 ST 构成")}
-    ${renderStackedTypingChart("血清型堆积图", records, (item) => normalizeTypingLabel(item.serotype_result, "未判定"), "按科室/病区堆积显示血清群/型构成")}
-    ${renderGeneHeatmap("耐药基因 × 样本/分组热图", records, resistanceGenes, "resistance_gene_hits")}
-    ${renderGeneHeatmap("耐药突变 × 样本/分组热图", records, amrMutations, "amr_mutation_hits", { itemLabel: "突变", parser: parseAmrMutationList })}
-    ${renderGeneHeatmap("毒力基因 × 样本/分组热图", records, virulenceGenes, "virulence_gene_hits")}
+    <article class="database-result-chart-card database-result-chart-card-wide">
+      <div class="database-result-chart-head"><div><h4>当前筛选统计</h4><p>统计由后端按完整筛选条件聚合，不受当前页限制。</p></div></div>
+      <div class="database-report-grid">
+        ${renderServerTopCard("ST Top", summary.st_top)}
+        ${renderServerTopCard("血清型 Top", summary.serotype_top)}
+        ${renderServerTopCard("来源分布", summary.source_distribution)}
+        ${renderServerTopCard("耐药 Top", summary.resistance_top)}
+        ${renderServerTopCard("毒力 Top", summary.virulence_top)}
+        ${renderServerTopCard("耐药突变 Top", summary.amr_mutation_top)}
+      </div>
+    </article>
+  `;
+}
+
+function buildServerSummaryAlerts(summary) {
+  const total = Number(summary.total || 0);
+  if (!total) return [{ tone: "is-neutral", title: "暂无样本", body: "当前筛选条件下没有样本。" }];
+  const alerts = [];
+  const missingRequired = Number(summary.missing_required || 0);
+  const analyzed = Number(summary.analyzed || 0);
+  const topSt = summary.st_top?.[0];
+  if (topSt && topSt.count >= Math.max(3, Math.ceil(total * 0.28))) {
+    alerts.push({ tone: "is-info", title: "主要 ST 信号", body: `${topSt.label} 在当前筛选范围出现 ${topSt.count} 条，建议与来源、年份和耐药谱交叉查看。` });
+  }
+  if (missingRequired || analyzed < total) {
+    alerts.push({ tone: "is-warning", title: "数据完整性", body: `${missingRequired} 条样本缺关键主档，${total - analyzed} 条尚未完成 FASTA 分析。` });
+  }
+  return alerts.length ? alerts : [{ tone: "is-success", title: "范围可用", body: "当前筛选范围的主档与分析状态适合继续做队列查看。" }];
+}
+
+function renderServerTopCard(title, rows = []) {
+  const items = Array.isArray(rows) ? rows : [];
+  return `
+    <article class="database-report-card">
+      <h5>${escapeHtml(title)}</h5>
+      <ul class="database-report-list">
+        ${items.length ? items.slice(0, 8).map((item) => `<li>${escapeHtml(item.label || item.value || "-")} · ${formatNumber(item.count || 0)}</li>`).join("") : "<li>暂无数据</li>"}
+      </ul>
+    </article>
   `;
 }
 
@@ -6281,6 +7265,7 @@ function focusCohortQcIssue(issueKey) {
   const issue = (state.currentQcIssues || []).find((item) => item.key === issueKey);
   if (!issue) return;
   state.selectedSampleKeys = new Set(issue.sampleKeys || []);
+  state.selectedAllMatching = false;
   activateDatabaseSection("database-samples-panel");
   $$(".database-sample-view-tab").forEach((item) => item.classList.toggle("active", item.dataset.databaseSampleView === "business"));
   $$(".database-sample-view-panel").forEach((item) => item.classList.toggle("active", item.id === "database-sample-view-business"));
@@ -6650,14 +7635,15 @@ function chartPalette(count) {
 }
 
 function renderReport() {
-  const records = filteredRecords();
+  const records = state.records || [];
+  const summary = state.sampleSummary || {};
   const recent = records.slice(0, 6);
   $("#database-report-content").innerHTML = `
     <section class="database-report-summary">
       <div class="database-report-summary-main">
         <p class="database-report-kicker">Sample Database Brief</p>
-        <h4>${state.scope === "main" ? "主数据库" : "个人数据库"}当前共有 ${records.length} 条样本</h4>
-        <p>独立版保留脑膜炎奈瑟基因组数据库的数据视角，并把统计摘要聚焦在可直接由样本库生成的字段上。</p>
+        <h4>${state.scope === "main" ? "主数据库" : "个人数据库"}当前筛选共有 ${formatNumber(summary.total || 0)} 条样本</h4>
+        <p>列表只加载当前页，统计摘要由后端按完整筛选条件生成。</p>
       </div>
     </section>
     <div class="database-report-grid">
@@ -6667,7 +7653,8 @@ function renderReport() {
           ${recent.map((item) => `<li>${escapeHtml(item.sample_name || "-")} · ${escapeHtml(item.species_name || "-")}</li>`).join("") || "<li>暂无样本</li>"}
         </ul>
       </article>
-      ${renderMiniReportCard("物种 Top", countBy(records, (item) => item.species_name || "未填写物种"))}
+      ${renderServerTopCard("ST Top", summary.st_top)}
+      ${renderServerTopCard("血清型 Top", summary.serotype_top)}
     </div>
   `;
 }
@@ -8753,6 +9740,7 @@ function collectTemplateRows() {
 
 async function requestJson(url, options = {}) {
   const init = { method: options.method || "GET", headers: {} };
+  if (options.signal) init.signal = options.signal;
   if (options.formData) {
     init.body = options.formData;
   } else if (options.body !== undefined) {
@@ -9057,6 +10045,12 @@ function unique(items) {
 
 function metric(label, value) {
   return value ? `${label} ${value}` : "";
+}
+
+function formatPercentMetric(value) {
+  const text = String(value ?? "").trim();
+  if (!text) return "";
+  return text.includes("%") ? text : `${text}%`;
 }
 
 function pathogenLabel(value) {

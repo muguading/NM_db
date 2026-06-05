@@ -72,7 +72,7 @@
                 <span class="app-nav-icon material-symbols-outlined" aria-hidden="true">account_tree</span>
                 <span>
                   <strong>进化树</strong>
-                  <small>最大似然树与 Grapetree</small>
+                  <small>最大似然树与最小生成树</small>
                 </span>
               </button>
               <button class="tab-button app-nav-button" type="button" data-tab-target="gene-neighborhood-tab">
@@ -163,12 +163,31 @@
                       <option value="__missing_required__">缺关键字段</option>
                     </select>
                   </label>
+                  <div class="database-structured-filters" aria-label="分型与质量筛选">
+                    <label class="queue-toolbar-field database-structured-field">
+                      <span>ST</span>
+                      <input id="database-mlst-st-filter" type="text" inputmode="numeric" placeholder="74">
+                    </label>
+                    <label class="queue-toolbar-field database-structured-field">
+                      <span>血清型</span>
+                      <input id="database-serotype-filter" type="text" placeholder="B">
+                    </label>
+                    <label class="queue-toolbar-field database-quality-field">
+                      <span>完整性 ≥</span>
+                      <input id="database-completeness-min" type="number" min="0" max="100" step="0.1" inputmode="decimal" placeholder="90">
+                    </label>
+                    <label class="queue-toolbar-field database-quality-field">
+                      <span>污染率 ≤</span>
+                      <input id="database-contamination-max" type="number" min="0" max="100" step="0.1" inputmode="decimal" placeholder="5">
+                    </label>
+                  </div>
                   <button id="database-clear-filters-button" class="ghost-button database-clear-filters-button" type="button">清除筛选</button>
                   <div class="database-library-tabs" role="tablist" aria-label="样本库类型切换">
                     <button id="database-library-main" class="database-library-tab active" type="button" data-database-library="main">主数据库</button>
                     <button id="database-library-personal" class="database-library-tab" type="button" data-database-library="personal">个人数据库</button>
                   </div>
                 </div>
+                <div id="database-advanced-filter-builder" class="database-advanced-filter-builder" aria-label="高级组合筛选"></div>
                 <div id="database-cohort-view-bar" class="database-cohort-view-bar" aria-label="科研队列保存视图"></div>
 
                 <div id="database-operation-result" class="operation-result-card hidden" aria-live="polite"></div>
@@ -279,7 +298,7 @@
                   <div>
                     <p class="section-kicker">进化树</p>
                     <h2>进化树结果</h2>
-                    <p class="field-note">集中管理已生成的最大似然树，打开 Grapetree 预览或下载 Newick 与元数据。</p>
+                    <p class="field-note">集中管理已生成的进化树，打开树预览或下载 Newick 与元数据。</p>
                   </div>
                   <button id="refresh-tree-runs" class="ghost-button" type="button">刷新结果</button>
                 </div>
@@ -952,6 +971,18 @@
             </div>
             <div class="form-row">
               <label class="wide"><span>备注</span><textarea id="database_tree_note" rows="2" placeholder="记录建树目的、样本选择范围或复核结论"></textarea></label>
+            </div>
+            <div class="database-tree-annotation-panel">
+              <div>
+                <strong>树注释字段</strong>
+                <span>默认使用 ST、血清型、来源；可从样本表和主档字段中追加、删除或调整展示字段。</span>
+              </div>
+              <div class="database-tree-annotation-picker">
+                <select id="database_tree_annotation_picker">
+                  <option value="">追加注释字段...</option>
+                </select>
+                <div id="database-tree-annotation-list" class="database-tree-annotation-list"></div>
+              </div>
             </div>
           </section>
           <div class="modal-form-actions">

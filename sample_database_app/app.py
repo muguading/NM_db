@@ -6,17 +6,19 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import threading
 import uuid
+import zipfile
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode, unquote
 
 from flask import Flask, Response, jsonify, redirect, render_template, request, send_file, send_from_directory, session, url_for
 
-from .phylo_tree import build_phylogenetic_tree
+from .phylo_tree import DEFAULT_TREE_ANNOTATION_FIELDS, TreeBuildCancelled, build_phylogenetic_tree
 from .pubmlst_knowledge import DEFAULT_ROOT as PUBMLST_DEFAULT_ROOT
 from .pubmlst_knowledge import (
     PubmlstOperationCancelled,
@@ -34,7 +36,7 @@ from .sample_library_manager import (
     MENINGITIDIS_SPECIES_NAME,
     SampleLibraryManager,
 )
-from .store import PortalStore, utc_now_iso
+from .store import SAMPLE_LIBRARY_COLUMNS, PortalStore, utc_now_iso
 
 
 APP_ROOT = Path(__file__).resolve().parent
@@ -56,6 +58,42 @@ LOCUS_EVIDENCE_MODERATE_THRESHOLD = 90.0
 MLST_CORE_LOCI = ("abcZ", "adk", "aroE", "fumC", "gdh", "pdhC", "pgm")
 GENE_NEIGHBORHOOD_LINK_MIN_IDENTITY = 80.0
 
+ADVANCED_SAMPLE_FILTER_FIELDS = {
+    "sample_name": {"label": "样本名称", "sql": "sample_name", "type": "text"},
+    "genome_id": {"label": "基因组编号", "sql": "genome_id", "type": "text"},
+    "sample_alias": {"label": "样本别名", "sql": "sample_alias", "type": "text"},
+    "task_name": {"label": "任务名称", "sql": "task_name", "type": "text"},
+    "owner": {"label": "负责人", "sql": "owner", "type": "text"},
+    "owner_group": {"label": "机构", "sql": "owner_group", "type": "text"},
+    "species_name": {"label": "物种", "sql": "COALESCE(NULLIF(species_name, ''), NULLIF(mlst_species_name, ''))", "type": "text"},
+    "pathogen_type": {"label": "类型", "sql": "pathogen_type", "type": "text"},
+    "mlst_st": {"label": "ST", "sql": "mlst_st", "type": "text"},
+    "serotype_result": {"label": "血清型", "sql": "serotype_result", "type": "text"},
+    "sample_source": {"label": "来源", "sql": "sample_source", "type": "text"},
+    "collection_date": {"label": "采样日期", "sql": "collection_date", "type": "text"},
+    "collection_year": {"label": "采样年份", "sql": "CASE WHEN collection_date GLOB '[12][0-9][0-9][0-9]*' THEN substr(collection_date, 1, 4) ELSE '' END", "type": "text"},
+    "country": {"label": "国家/地区", "sql": "country", "type": "text"},
+    "host_info": {"label": "宿主信息", "sql": "host_info", "type": "text"},
+    "sample_type": {"label": "样本类型", "sql": "sample_type", "type": "text"},
+    "sequencing_method": {"label": "测序方式", "sql": "sequencing_method", "type": "text"},
+    "metadata_status": {"label": "主档状态", "sql": "metadata_status_cache", "type": "text"},
+    "analysis_status": {"label": "分析状态", "sql": "CASE WHEN analysis_status_cache != '' THEN analysis_status_cache ELSE 'pending' END", "type": "text"},
+    "genome_length": {"label": "基因组长度", "sql": "COALESCE(NULLIF(total_length, ''), NULLIF(genome_length, ''))", "type": "number"},
+    "q30_rate": {"label": "Q30", "sql": "q30_rate", "type": "number"},
+    "completeness": {"label": "完整性", "sql": "completeness", "type": "number"},
+    "contamination": {"label": "污染率", "sql": "contamination", "type": "number"},
+    "contig_count": {"label": "Contig 数", "sql": "contig_count", "type": "number"},
+    "plasmid_count": {"label": "质粒数", "sql": "plasmid_count", "type": "number"},
+    "resistance_count": {"label": "耐药基因数", "sql": "resistance_count", "type": "number"},
+    "virulence_count": {"label": "毒力基因数", "sql": "virulence_count", "type": "number"},
+    "resistance_gene_hits": {"label": "耐药基因", "sql": "resistance_gene_hits", "type": "text"},
+    "virulence_gene_hits": {"label": "毒力基因", "sql": "virulence_gene_hits", "type": "text"},
+    "amr_mutation_hits": {"label": "耐药突变", "sql": "amr_mutation_hits", "type": "text"},
+    "note": {"label": "备注", "sql": "note", "type": "text"},
+    "imported_at": {"label": "导入时间", "sql": "imported_at", "type": "text"},
+    "updated_at": {"label": "更新时间", "sql": "updated_at", "type": "text"},
+}
+
 
 class ValidationError(Exception):
     pass
@@ -75,8 +113,12 @@ def create_app() -> Flask:
     analysis_preview_jobs_lock = threading.Lock()
     tree_jobs: dict[str, dict[str, Any]] = {}
     tree_jobs_lock = threading.Lock()
+    tree_job_root = APP_ROOT / "tree_jobs"
+    tree_job_root.mkdir(parents=True, exist_ok=True)
     pubmlst_jobs: dict[str, dict[str, Any]] = {}
     pubmlst_jobs_lock = threading.Lock()
+    export_jobs: dict[str, dict[str, Any]] = {}
+    export_jobs_lock = threading.Lock()
 
     store = PortalStore.from_project_root(APP_ROOT / "data")
     manager = SampleLibraryManager(
@@ -271,6 +313,85 @@ def create_app() -> Flask:
         items = manager.list_visible(scope=scope, **current_acl())
         return jsonify({"items": items})
 
+    @app.post("/api/database/samples/query")
+    def query_samples():
+        ensure_session()
+        payload = request.get_json(force=True) or {}
+        result = query_visible_samples(manager, payload, current_acl())
+        return jsonify(result)
+
+    @app.post("/api/database/samples/summary")
+    def summarize_samples():
+        ensure_session()
+        payload = request.get_json(force=True) or {}
+        acl = current_acl()
+        summary = build_samples_summary_sql(manager, payload, acl)
+        if summary is not None:
+            return jsonify(summary)
+        records = query_visible_sample_records(manager, payload, acl)
+        return jsonify(build_samples_summary(records, normalized_scope_for_acl(payload.get("scope") or "main", acl)))
+
+    @app.post("/api/database/samples/facets")
+    def sample_facets():
+        ensure_session()
+        payload = request.get_json(force=True) or {}
+        acl = current_acl()
+        facets = build_sample_facets_sql(manager, payload, acl)
+        if facets is not None:
+            return jsonify(facets)
+        records = query_visible_sample_records(manager, payload, acl, include_search=False, include_filters=False)
+        return jsonify({"scope": normalized_scope_for_acl(payload.get("scope") or "main", acl), "facets": build_sample_facets(records)})
+
+    @app.post("/api/database/exports")
+    def create_database_export():
+        ensure_session()
+        payload = request.get_json(force=True) or {}
+        job_id = f"export_{uuid.uuid4().hex}"
+        job = {
+            "job_id": job_id,
+            "status": "queued",
+            "progress": 0,
+            "message": "导出任务已创建",
+            "created_at": utc_now_iso(),
+            "updated_at": utc_now_iso(),
+            "download_url": "",
+            "error": "",
+            "filename": "",
+            "path": "",
+        }
+        with export_jobs_lock:
+            export_jobs[job_id] = job
+        thread = threading.Thread(
+            target=run_database_export_job,
+            args=(job_id, payload, current_acl(), manager, export_jobs, export_jobs_lock),
+            daemon=True,
+        )
+        thread.start()
+        return jsonify(serialize_export_job(job)), 202
+
+    @app.get("/api/database/exports/<job_id>")
+    def get_database_export(job_id: str):
+        ensure_session()
+        with export_jobs_lock:
+            job = dict(export_jobs.get(job_id) or {})
+        if not job:
+            raise KeyError(f"导出任务不存在: {job_id}")
+        return jsonify(serialize_export_job(job))
+
+    @app.get("/api/database/exports/<job_id>/download")
+    def download_database_export(job_id: str):
+        ensure_session()
+        with export_jobs_lock:
+            job = dict(export_jobs.get(job_id) or {})
+        if not job:
+            raise KeyError(f"导出任务不存在: {job_id}")
+        if job.get("status") != "completed" or not job.get("path"):
+            raise ValidationError("导出任务尚未完成")
+        file_path = Path(str(job["path"]))
+        if not file_path.is_file():
+            raise KeyError(f"导出文件不存在: {job_id}")
+        return send_file(file_path, mimetype="application/zip", as_attachment=True, download_name=job.get("filename") or file_path.name)
+
     @app.get("/api/database/samples/<path:sample_key>")
     def get_sample(sample_key: str):
         ensure_session()
@@ -381,10 +502,14 @@ def create_app() -> Flask:
     def batch_update_samples():
         ensure_session()
         payload = request.get_json(force=True)
+        acl = current_acl()
+        sample_keys = resolve_batch_update_sample_keys(manager, payload, acl)
+        if not sample_keys:
+            raise ValidationError("请先选择至少一个可编辑样本")
         try:
             result = manager.batch_update_visible(
-                [str(item or "") for item in (payload.get("sample_keys") or [])],
-                **current_acl(),
+                sample_keys,
+                **acl,
                 fields=payload.get("fields") or {},
                 custom_metadata_json=payload.get("custom_metadata_json"),
                 metadata_templates=payload.get("metadata_templates"),
@@ -588,11 +713,10 @@ def create_app() -> Flask:
     def preview_analysis_job():
         ensure_session()
         payload = request.get_json(force=True) or {}
-        sample_keys = [str(item or "").strip() for item in payload.get("sample_keys") or []]
-        sample_keys = list(dict.fromkeys([item for item in sample_keys if item]))
+        acl = current_acl()
+        sample_keys = resolve_analysis_sample_keys(manager, payload, acl)
         if not sample_keys:
             raise ValidationError("请先选择至少一个可分析样本")
-        acl = current_acl()
         now = utc_now_iso()
         job_id = uuid.uuid4().hex
         job = {
@@ -639,11 +763,10 @@ def create_app() -> Flask:
     def create_analysis_job():
         ensure_session()
         payload = request.get_json(force=True) or {}
-        sample_keys = [str(item or "").strip() for item in payload.get("sample_keys") or []]
-        sample_keys = list(dict.fromkeys([item for item in sample_keys if item]))
+        acl = current_acl()
+        sample_keys = resolve_analysis_sample_keys(manager, payload, acl)
         if not sample_keys:
             raise ValidationError("请先选择至少一个可分析样本")
-        acl = current_acl()
         scope = normalized_scope(payload.get("scope") or request.args.get("scope") or "main")
         thread_count = int(payload.get("thread") or 6)
         run_pipeline = bool(payload.get("run_pipeline", True))
@@ -700,10 +823,13 @@ def create_app() -> Flask:
     def create_tree():
         ensure_session()
         payload = request.get_json(force=True)
+        acl = current_acl()
         sample_keys = [str(item or "").strip() for item in (payload.get("sample_keys") or []) if str(item or "").strip()]
+        selection_scope = str(payload.get("selection_scope") or "").strip()
+        if not sample_keys and selection_scope == "filtered":
+            sample_keys = tree_sample_keys_from_filtered_query(manager, payload, acl)
         if len(sample_keys) < 3:
             raise ValidationError("构建进化树至少需要 3 个样本")
-        acl = current_acl()
         tree_data_mode = str(payload.get("tree_data_mode") or payload.get("mode") or "whole_genome").strip()
         tree_method = str(payload.get("tree_method") or "ml").strip()
         locus_name = str(payload.get("locus_name") or payload.get("locus") or "").strip()
@@ -723,6 +849,9 @@ def create_app() -> Flask:
             "seed": payload.get("seed") or "",
             "mst_distance_source": str(payload.get("mst_distance_source") or default_mst_distance_source).strip(),
             "mst_algorithm": str(payload.get("mst_algorithm") or "MSTreeV2").strip(),
+            "selection_scope": selection_scope or "explicit",
+            "filters": payload.get("filters") or {},
+            "search": str(payload.get("search") or "").strip(),
         }
         if parameters["tree_data_mode"] not in {"locus", "whole_genome"}:
             raise ValidationError("数据来源只支持 locus 或 whole_genome")
@@ -730,12 +859,24 @@ def create_app() -> Flask:
             raise ValidationError("构树方法只支持 ml 或 mst")
         if parameters["tree_data_mode"] == "locus" and not parameters["locus"]:
             raise ValidationError("按 locus 建树必须填写 locus 名称")
+        annotation_catalog = tree_annotation_catalog(manager)
+        try:
+            annotation_records = [manager.get_visible(sample_key, **acl) for sample_key in sample_keys]
+        except Exception:
+            annotation_records = []
+        annotation_catalog = [*annotation_catalog, *tree_gene_annotation_catalog(annotation_records)]
+        annotation_fields = normalize_tree_annotation_fields(payload.get("annotation_fields"), annotation_catalog)
+        parameters["annotation_fields"] = annotation_fields
+        parameters["annotation_catalog"] = annotation_catalog
         job_id = uuid.uuid4().hex
         now = utc_now_iso()
         with tree_jobs_lock:
             tree_jobs[job_id] = {
                 "job_id": job_id,
                 "status": "queued",
+                "control": "",
+                "created_by": str(session.get("username") or ""),
+                "owner_group": str(session.get("group_name") or ""),
                 "sample_keys": sample_keys,
                 "sample_count": len(sample_keys),
                 "parameters": parameters,
@@ -751,6 +892,7 @@ def create_app() -> Flask:
                 "updated_at": now,
                 "completed_at": "",
             }
+            persist_tree_job_locked(job_id)
         worker = threading.Thread(target=run_tree_job, args=(job_id, sample_keys, acl, parameters), daemon=True)
         worker.start()
         return jsonify(copy_tree_job(job_id))
@@ -759,6 +901,30 @@ def create_app() -> Flask:
     def get_tree_job(job_id: str):
         ensure_session()
         return jsonify(copy_tree_job(job_id))
+
+    @app.get("/api/database/tree-jobs/active")
+    def get_active_tree_job():
+        ensure_session()
+        job = latest_active_tree_job()
+        return jsonify({"job": decorate_tree_job_snapshot(job) if job else None})
+
+    @app.post("/api/database/tree-jobs/<job_id>/cancel")
+    def cancel_tree_job(job_id: str):
+        ensure_session()
+        with tree_jobs_lock:
+            ensure_tree_job_loaded_locked(job_id)
+            job = tree_jobs.get(job_id)
+            if not job:
+                raise KeyError(f"建树任务不存在: {job_id}")
+            if job.get("status") not in {"queued", "running", "cancelling"}:
+                return jsonify(decorate_tree_job_snapshot(dict(job)))
+            job["control"] = "cancel_requested"
+            job["status"] = "cancelling"
+            job["stage"] = "cancelling"
+            job["message"] = "正在停止进化树构建任务"
+            job["updated_at"] = utc_now_iso()
+            persist_tree_job_locked(job_id)
+            return jsonify(decorate_tree_job_snapshot(dict(job)))
 
     @app.get("/api/database/tree-runs")
     def list_tree_runs():
@@ -797,13 +963,16 @@ def create_app() -> Flask:
     def grapetree_tree_view(tree_id: str):
         ensure_session()
         result, _run_dir = load_tree_result(tree_id)
+        result = enrich_tree_result_metadata(result, current_acl(), include_gene_values=False)
+        annotation_catalog = result.get("annotation_catalog") if isinstance(result.get("annotation_catalog"), list) else tree_annotation_catalog(manager)
+        annotation_fields = normalize_tree_annotation_fields(result.get("annotation_fields"), annotation_catalog)
         tree_method = str(result.get("tree_method") or ("mst" if result.get("method") == "minimum_spanning_tree" else "ml"))
         if tree_method == "mst":
             query = urlencode({
                 "treeUrl": url_for("download_tree_newick", tree_id=tree_id),
                 "metadataUrl": url_for("download_tree_grapetree_metadata", tree_id=tree_id),
                 "title": result.get("label") or f"{result.get('locus') or 'whole_genome'} MST",
-                "metadataCategory": "mlst_st",
+                "metadataCategory": (annotation_fields[0] if annotation_fields else DEFAULT_TREE_ANNOTATION_FIELDS[0]).get("key", "mlst_st"),
                 "portalStorageKey": f"nm-tree-{tree_id}",
                 "returnUrl": url_for("index") + "#phylogeny-tab",
             })
@@ -813,10 +982,43 @@ def create_app() -> Flask:
             result=result,
             newick_json=json.dumps(result.get("newick") or ""),
             metadata_json=json.dumps(result.get("metadata") or [], ensure_ascii=False),
+            annotation_fields_json=json.dumps(annotation_fields, ensure_ascii=False),
+            annotation_catalog_json=json.dumps(annotation_catalog, ensure_ascii=False),
+            annotation_values_url=url_for("tree_annotation_values", tree_id=tree_id),
             newick_url=url_for("download_tree_newick", tree_id=tree_id),
             metadata_url=url_for("download_tree_metadata", tree_id=tree_id),
             return_url=url_for("index") + "#phylogeny-tab",
         )
+
+    @app.post("/api/database/tree-runs/<tree_id>/annotation-values")
+    def tree_annotation_values(tree_id: str):
+        ensure_session()
+        payload = request.get_json(silent=True) or {}
+        raw_fields = payload.get("fields") if isinstance(payload, dict) else []
+        fields = [
+            str(item or "").strip()
+            for item in (raw_fields if isinstance(raw_fields, list) else [])
+            if str(item or "").strip()
+        ]
+        fields = unique_preserving_order(fields)[:24]
+        if not fields:
+            return jsonify({"fields": [], "rows": []})
+        result, _run_dir = load_tree_result(tree_id)
+        result = enrich_tree_result_metadata(result, current_acl(), include_gene_values=True)
+        rows: list[dict[str, Any]] = []
+        for row in result.get("metadata") if isinstance(result.get("metadata"), list) else []:
+            if not isinstance(row, dict):
+                continue
+            rows.append({
+                "sample": row.get("sample") or "",
+                "tree_id": row.get("tree_id") or row.get("sample") or "",
+                "values": {
+                    field: row.get(field, "")
+                    for field in fields
+                    if str(row.get(field, "")).strip()
+                },
+            })
+        return jsonify({"fields": fields, "rows": rows})
 
     @app.delete("/api/database/tree-runs/<tree_id>")
     def delete_tree_run(tree_id: str):
@@ -846,12 +1048,29 @@ def create_app() -> Flask:
     @app.get("/api/database/tree-runs/<tree_id>/metadata")
     def download_tree_metadata(tree_id: str):
         ensure_session()
-        _result, run_dir = load_tree_result(tree_id)
-        metadata_path = run_dir / "grapetree_metadata.tsv"
-        if not metadata_path.is_file():
-            raise KeyError("tree metadata not found")
+        result, run_dir = load_tree_result(tree_id)
+        result = enrich_tree_result_metadata(result, current_acl())
+        rows = result.get("metadata") if isinstance(result.get("metadata"), list) else []
+        if rows:
+            headers = unique_preserving_order([
+                "sample",
+                "tree_id",
+                "genome_id",
+                *[item.get("key", "") for item in result.get("annotation_catalog", []) if isinstance(item, dict)],
+            ])
+            lines = ["\t".join(headers)]
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                lines.append("\t".join(str(row.get(header, "")).replace("\t", " ").replace("\n", " ").replace("\r", " ") for header in headers))
+            text = "\n".join(lines) + "\n"
+        else:
+            metadata_path = run_dir / "grapetree_metadata.tsv"
+            if not metadata_path.is_file():
+                raise KeyError("tree metadata not found")
+            text = metadata_path.read_text(encoding="utf-8", errors="replace")
         return Response(
-            metadata_path.read_text(encoding="utf-8", errors="replace"),
+            text,
             mimetype="text/tab-separated-values; charset=utf-8",
             headers={"Content-Disposition": f'attachment; filename="{tree_id}.metadata.tsv"'},
         )
@@ -860,23 +1079,24 @@ def create_app() -> Flask:
     def download_tree_grapetree_metadata(tree_id: str):
         ensure_session()
         result, _run_dir = load_tree_result(tree_id)
+        result = enrich_tree_result_metadata(result, current_acl())
         rows = result.get("metadata") if isinstance(result.get("metadata"), list) else []
-        headers = ["ID", "sample", "genome_id", "mlst_st", "serotype", "source", "collection_date", "metadata_status", "owner"]
+        annotation_catalog = result.get("annotation_catalog") if isinstance(result.get("annotation_catalog"), list) else tree_annotation_catalog(manager)
+        dynamic_headers = unique_preserving_order([
+            "ID",
+            "sample",
+            "genome_id",
+            *[item.get("key", "") for item in annotation_catalog if isinstance(item, dict)],
+            "collection_date",
+            "metadata_status",
+            "owner",
+        ])
+        headers = [header for header in dynamic_headers if header]
         lines = ["\t".join(headers)]
         for row in rows:
             if not isinstance(row, dict):
                 continue
-            values = [
-                row.get("tree_id") or row.get("sample") or "",
-                row.get("sample") or "",
-                row.get("genome_id") or "",
-                row.get("mlst_st") or "",
-                row.get("serotype") or "",
-                row.get("source") or "",
-                row.get("collection_date") or "",
-                row.get("metadata_status") or "",
-                row.get("owner") or "",
-            ]
+            values = [(row.get("tree_id") or row.get("sample") or "") if header == "ID" else row.get(header, "") for header in headers]
             lines.append("\t".join(str(value).replace("\t", " ").replace("\n", " ").replace("\r", " ") for value in values))
         return Response(
             "\n".join(lines) + "\n",
@@ -938,6 +1158,123 @@ def create_app() -> Flask:
         if not result_path.is_file():
             raise KeyError("tree result not found")
         return json.loads(result_path.read_text(encoding="utf-8")), run_dir
+
+    def enrich_tree_result_metadata(result: dict[str, Any], acl: dict[str, str], *, include_gene_values: bool = True) -> dict[str, Any]:
+        result = dict(result)
+        rows = result.get("metadata") if isinstance(result.get("metadata"), list) else []
+        if not rows:
+            return result
+        records = visible_tree_metadata_records_for_rows(rows, acl)
+        if not records:
+            return result
+        record_lookup: dict[str, dict[str, Any]] = {}
+        for record in records:
+            for key in tree_record_match_keys(record):
+                record_lookup.setdefault(key, record)
+        matched_records: list[dict[str, Any]] = []
+        matched_records_by_row: list[dict[str, Any] | None] = []
+        enriched_rows: list[dict[str, Any]] = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            enriched = dict(row)
+            record = next((record_lookup[key] for key in tree_row_match_keys(row) if key in record_lookup), None)
+            if record:
+                enriched.update(tree_annotation_values_for_record(record))
+                matched_records.append(record)
+            matched_records_by_row.append(record)
+            enriched_rows.append(enriched)
+        unique_matched_records = unique_records_by_identity(matched_records)
+        gene_values_by_record = {id(record): tree_record_gene_annotation_values(record) for record in unique_matched_records}
+        gene_catalog = tree_gene_annotation_catalog_from_values(gene_values_by_record.values())
+        if include_gene_values:
+            for enriched, record in zip(enriched_rows, matched_records_by_row):
+                if not record:
+                    continue
+                gene_values = gene_values_by_record.get(id(record)) or tree_record_gene_annotation_values(record)
+                for item in gene_catalog:
+                    gene_name = parse_tree_gene_key(item["key"])
+                    if not gene_name:
+                        continue
+                    if gene_name in gene_values:
+                        enriched[item["key"]] = gene_values[gene_name]
+        result["metadata"] = enriched_rows
+        if not isinstance(result.get("annotation_catalog"), list):
+            result["annotation_catalog"] = tree_annotation_catalog(manager)
+        result["annotation_catalog"] = filter_tree_annotation_catalog([*result["annotation_catalog"], *gene_catalog], enriched_rows)
+        return result
+
+    def visible_tree_metadata_records_for_rows(rows: list[Any], acl: dict[str, str]) -> list[dict[str, Any]]:
+        wanted_keys: set[str] = set()
+        for row in rows:
+            if isinstance(row, dict):
+                wanted_keys.update(tree_row_match_keys(row))
+        if not wanted_keys:
+            return []
+        records: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        metadata_templates = manager.list_metadata_templates()
+        for scope in ("main", "personal"):
+            try:
+                candidates = manager.store.list_sample_library_by_scope(scope)
+            except Exception:
+                continue
+            for record in candidates:
+                if not any(key in wanted_keys for key in tree_record_match_keys(record)):
+                    continue
+                if not manager._can_view_record(record, **acl):
+                    continue
+                sample_key = str(record.get("sample_key") or "").strip()
+                dedupe_key = sample_key or str(record.get("sample_name") or "")
+                if dedupe_key and dedupe_key in seen:
+                    continue
+                if dedupe_key:
+                    seen.add(dedupe_key)
+                records.append(manager._enrich_record_permissions(record, list_view=True, metadata_templates=metadata_templates, **acl))
+        return records
+
+    def visible_tree_metadata_records(acl: dict[str, str]) -> list[dict[str, Any]]:
+        records: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for scope in ("main", "personal"):
+            try:
+                visible = manager.list_visible(scope=scope, **acl)
+            except Exception:
+                continue
+            for record in visible:
+                sample_key = str(record.get("sample_key") or "").strip()
+                dedupe_key = sample_key or str(record.get("sample_name") or "")
+                if dedupe_key and dedupe_key in seen:
+                    continue
+                if dedupe_key:
+                    seen.add(dedupe_key)
+                records.append(record)
+        return records
+
+    def tree_record_match_keys(record: dict[str, Any]) -> list[str]:
+        values = [
+            record.get("sample_key"),
+            record.get("sample_name"),
+            record.get("genome_id"),
+            record.get("sample_alias"),
+        ]
+        keys: list[str] = []
+        for value in values:
+            text = str(value or "").strip()
+            if not text:
+                continue
+            keys.extend([text, tree_safe_id(text)])
+        return unique_preserving_order(keys)
+
+    def tree_row_match_keys(row: dict[str, Any]) -> list[str]:
+        values = [row.get("sample"), row.get("sample_name"), row.get("tree_id"), row.get("genome_id")]
+        keys: list[str] = []
+        for value in values:
+            text = str(value or "").strip()
+            if not text:
+                continue
+            keys.extend([text, tree_safe_id(text)])
+        return unique_preserving_order(keys)
 
     @app.get("/api/database/analysis-jobs/<job_id>")
     def get_analysis_job(job_id: str):
@@ -1511,22 +1848,71 @@ def create_app() -> Flask:
 
     def copy_tree_job(job_id: str) -> dict[str, Any]:
         with tree_jobs_lock:
+            ensure_tree_job_loaded_locked(job_id)
             if job_id not in tree_jobs:
                 raise KeyError(f"建树任务不存在: {job_id}")
-            job = dict(tree_jobs[job_id])
-            job["sample_keys"] = list(tree_jobs[job_id].get("sample_keys") or [])
-            job["parameters"] = dict(tree_jobs[job_id].get("parameters") or {})
-            job["result"] = dict(tree_jobs[job_id].get("result") or {}) if tree_jobs[job_id].get("result") else None
-            if job["result"]:
-                job["result"] = decorate_tree_result(job["result"])
-            return job
+            return decorate_tree_job_snapshot(dict(tree_jobs[job_id]))
 
     def update_tree_job(job_id: str, **updates: Any) -> None:
         with tree_jobs_lock:
+            ensure_tree_job_loaded_locked(job_id)
             if job_id not in tree_jobs:
                 return
+            if tree_jobs[job_id].get("control") == "cancel_requested" and updates.get("status") == "running":
+                updates["status"] = "cancelling"
             tree_jobs[job_id].update(updates)
             tree_jobs[job_id]["updated_at"] = utc_now_iso()
+            persist_tree_job_locked(job_id)
+
+    def decorate_tree_job_snapshot(job: dict[str, Any]) -> dict[str, Any]:
+        job = dict(job)
+        job["sample_keys"] = list(job.get("sample_keys") or [])
+        job["parameters"] = dict(job.get("parameters") or {})
+        job["result"] = dict(job.get("result") or {}) if job.get("result") else None
+        if job["result"]:
+            job["result"] = decorate_tree_result(job["result"])
+        return job
+
+    def tree_job_path(job_id: str) -> Path:
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", job_id or ""):
+            raise KeyError(f"建树任务不存在: {job_id}")
+        return tree_job_root / f"{job_id}.json"
+
+    def persist_tree_job_locked(job_id: str) -> None:
+        job = tree_jobs.get(job_id)
+        if not job:
+            return
+        path = tree_job_path(job_id)
+        tmp_path = path.with_suffix(".json.tmp")
+        tmp_path.write_text(json.dumps(job, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp_path.replace(path)
+
+    def ensure_tree_job_loaded_locked(job_id: str) -> None:
+        if job_id in tree_jobs:
+            return
+        path = tree_job_path(job_id)
+        if not path.is_file():
+            return
+        try:
+            job = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return
+        if isinstance(job, dict):
+            tree_jobs[job_id] = job
+
+    def latest_active_tree_job() -> dict[str, Any] | None:
+        active_statuses = {"queued", "running", "cancelling"}
+        with tree_jobs_lock:
+            for path in sorted(tree_job_root.glob("*.json"), key=lambda item: item.stat().st_mtime, reverse=True):
+                ensure_tree_job_loaded_locked(path.stem)
+            active = [dict(job) for job in tree_jobs.values() if job.get("status") in active_statuses]
+            active.sort(key=lambda item: str(item.get("updated_at") or item.get("created_at") or ""), reverse=True)
+            return active[0] if active else None
+
+    def tree_job_control(job_id: str) -> str:
+        with tree_jobs_lock:
+            ensure_tree_job_loaded_locked(job_id)
+            return str(tree_jobs.get(job_id, {}).get("control") or "")
 
     def decorate_tree_result(result: dict[str, Any]) -> dict[str, Any]:
         result = dict(result)
@@ -1538,6 +1924,9 @@ def create_app() -> Flask:
     def run_tree_job(job_id: str, sample_keys: list[str], acl: dict[str, str], parameters: dict[str, Any]) -> None:
         tree_method = str(parameters.get("tree_method") or "ml")
         method_label = "最小生成树" if tree_method == "mst" else "最大似然树"
+        if tree_job_control(job_id) == "cancel_requested":
+            update_tree_job(job_id, status="cancelled", stage="cancelled", progress=100, message="进化树构建已停止", completed_at=utc_now_iso())
+            return
         update_tree_job(job_id, status="running", stage="preparing", progress=4, message="正在读取样本并准备序列")
         try:
             records = [manager.get_visible(sample_key, **acl) for sample_key in sample_keys]
@@ -1568,7 +1957,10 @@ def create_app() -> Flask:
                 seed=parameters.get("seed") or "",
                 mst_distance_source=str(parameters.get("mst_distance_source") or ("locus_sequence" if parameters.get("tree_data_mode") == "locus" else "snp_distance_matrix")).strip(),
                 mst_algorithm=str(parameters.get("mst_algorithm") or "MSTreeV2").strip(),
+                annotation_fields=parameters.get("annotation_fields") or DEFAULT_TREE_ANNOTATION_FIELDS,
+                annotation_catalog=parameters.get("annotation_catalog") or [],
                 progress_callback=report_tree_progress,
+                cancel_checker=lambda: tree_job_control(job_id) == "cancel_requested",
             )
             update_tree_job(
                 job_id,
@@ -1579,6 +1971,8 @@ def create_app() -> Flask:
                 result=result,
                 completed_at=utc_now_iso(),
             )
+        except TreeBuildCancelled as exc:
+            update_tree_job(job_id, status="cancelled", stage="cancelled", progress=100, message="进化树构建已停止", error="", log_line=str(exc), completed_at=utc_now_iso())
         except ValueError as exc:
             update_tree_job(job_id, status="failed", stage="failed", message="建树参数不合法", error=str(exc), completed_at=utc_now_iso())
         except Exception as exc:
@@ -1711,6 +2105,13 @@ def current_acl() -> dict[str, str]:
 def normalized_scope(raw_scope: object) -> str:
     requested = str(raw_scope or "").strip()
     if session.get("role") == "admin" and requested in {"main", "personal"}:
+        return requested
+    return "personal"
+
+
+def normalized_scope_for_acl(raw_scope: object, acl: dict[str, str]) -> str:
+    requested = str(raw_scope or "").strip()
+    if acl.get("role") == "admin" and requested in {"main", "personal"}:
         return requested
     return "personal"
 
@@ -2710,6 +3111,1534 @@ def build_metadata_items(row: dict[str, str], templates: list[dict[str, Any]]) -
             }
         )
     return items
+
+
+def query_visible_samples(manager: SampleLibraryManager, payload: dict[str, Any], acl: dict[str, str]) -> dict[str, Any]:
+    page = max(1, int_or_default(payload.get("page"), 1))
+    page_size = max(1, min(500, int_or_default(payload.get("page_size"), 200)))
+    fast_result = query_visible_samples_fast(manager, payload, acl, page=page, page_size=page_size)
+    if fast_result is not None:
+        return fast_result
+    records = query_visible_sample_records(manager, payload, acl)
+    total = len(records)
+    total_pages = max(1, (total + page_size - 1) // page_size)
+    page = min(page, total_pages)
+    start = (page - 1) * page_size
+    sort = normalize_sample_sort(payload.get("sort"))
+    return {
+        "items": records[start:start + page_size],
+        "page": page,
+        "page_size": page_size,
+        "total": total,
+        "total_pages": total_pages,
+        "has_next": page < total_pages,
+        "sort": sort,
+        "filters_applied": normalize_sample_filters(payload.get("filters")),
+        "advanced_filter_applied": normalize_advanced_sample_filter(payload.get("advanced_filter")),
+    }
+
+
+def query_visible_samples_fast(
+    manager: SampleLibraryManager,
+    payload: dict[str, Any],
+    acl: dict[str, str],
+    *,
+    page: int,
+    page_size: int,
+) -> dict[str, Any] | None:
+    filters = normalize_sample_filters(payload.get("filters"))
+    selected_keys = [str(item or "").strip() for item in (payload.get("selected_sample_keys") or payload.get("sample_keys") or []) if str(item or "").strip()]
+    if len(selected_keys) > 800 or any(not is_fast_sample_filter(key) for key in filters) or advanced_filter_requires_fallback(payload.get("advanced_filter")):
+        return None
+
+    sort = normalize_sample_sort(payload.get("sort"))
+    where_sql, params = build_fast_sample_where(payload, acl, filters)
+    order_sql = fast_sample_order_sql(sort)
+    with manager.store.connect() as conn:
+        total = int(conn.execute(f"SELECT COUNT(*) FROM sample_library WHERE {where_sql}", params).fetchone()[0] or 0)
+        total_pages = max(1, (total + page_size - 1) // page_size)
+        page = min(page, total_pages)
+        offset = (page - 1) * page_size
+        rows = conn.execute(
+            f"""
+            SELECT
+                {SAMPLE_LIBRARY_COLUMNS}
+            FROM sample_library
+            WHERE {where_sql}
+            ORDER BY {order_sql}
+            LIMIT ? OFFSET ?
+            """,
+            [*params, page_size, offset],
+        ).fetchall()
+
+    metadata_templates = manager.list_metadata_templates()
+    items = [
+        manager._enrich_record_permissions(dict(row), role=acl["role"], username=acl["username"], group_name=acl["group_name"], list_view=True, metadata_templates=metadata_templates)
+        for row in rows
+    ]
+    return {
+        "items": items,
+        "page": page,
+        "page_size": page_size,
+        "total": total,
+        "total_pages": total_pages,
+        "has_next": page < total_pages,
+        "sort": sort,
+        "filters_applied": filters,
+        "advanced_filter_applied": normalize_advanced_sample_filter(payload.get("advanced_filter")),
+    }
+
+
+def is_fast_sample_filter(key: str) -> bool:
+    if key.startswith("column:"):
+        return key.split(":", 1)[1] in {"sample", "species", "typing", "source", "status"}
+    return key in {"metadata_status", "analysis_status", "archive", "mlst_st", "serotype", "source", "year", "owner", "institution", "completeness_min", "contamination_max"}
+
+
+def build_fast_sample_where(payload: dict[str, Any], acl: dict[str, str], filters: dict[str, list[str]]) -> tuple[str, list[Any]]:
+    scope = normalized_scope_for_acl(payload.get("scope") or "main", acl)
+    clauses = ["library_scope = ?"]
+    params: list[Any] = [scope]
+    if acl.get("role") != "admin":
+        if scope == "main":
+            clauses.append("(visibility_scope = 'public' OR owner_group = ?)")
+            params.append(acl.get("group_name") or "")
+        else:
+            clauses.append("owner = ?")
+            params.append(acl.get("username") or "")
+
+    selected_keys = [str(item or "").strip() for item in (payload.get("selected_sample_keys") or payload.get("sample_keys") or []) if str(item or "").strip()]
+    if selected_keys:
+        add_in_clause(clauses, params, "sample_key", list(dict.fromkeys(selected_keys)))
+
+    search = str(payload.get("search") or "").strip().lower()
+    if search:
+        fields = ["sample_name", "genome_id", "sample_alias", "task_name", "species_name", "pathogen_type", "owner", "owner_group", "mlst_st", "serotype_result", "sample_source"]
+        clauses.append("(" + " OR ".join([f"LOWER({field}) LIKE ?" for field in fields]) + ")")
+        params.extend([f"%{search}%"] * len(fields))
+
+    for key, values in filters.items():
+        if key.startswith("column:"):
+            column_key = key.split(":", 1)[1]
+            query = " ".join(values).lower()
+            fields = fast_column_filter_fields(column_key)
+            clauses.append("(" + " OR ".join([f"LOWER({field}) LIKE ?" for field in fields]) + ")")
+            params.extend([f"%{query}%"] * len(fields))
+        elif key == "metadata_status":
+            add_in_clause(clauses, params, "metadata_status_cache", values)
+        elif key == "analysis_status":
+            status_clauses = []
+            if "pending" in values:
+                status_clauses.append("(analysis_status_cache = '')")
+            if any(value in {"completed", "complete", "skipped_unchanged"} for value in values):
+                status_clauses.append("(analysis_status_cache != '')")
+            explicit = [value for value in values if value not in {"pending", "completed", "complete"}]
+            if explicit:
+                placeholders = ", ".join(["?"] * len(explicit))
+                status_clauses.append(f"analysis_status_cache IN ({placeholders})")
+                params.extend(explicit)
+            if status_clauses:
+                clauses.append("(" + " OR ".join(status_clauses) + ")")
+        elif key == "archive":
+            archive_clauses = []
+            for value in values:
+                if value == "__analysis_pending__":
+                    archive_clauses.append("(analysis_status_cache = '')")
+                elif value == "__complete__":
+                    archive_clauses.append("(metadata_status_cache = 'complete')")
+                elif value == "__missing_required__":
+                    archive_clauses.append("(metadata_status_cache = 'missing_required')")
+                elif value == "__missing_recommended__":
+                    archive_clauses.append("(metadata_status_cache = 'missing_recommended')")
+            if archive_clauses:
+                clauses.append("(" + " OR ".join(archive_clauses) + ")")
+        elif key == "mlst_st":
+            add_in_clause(clauses, params, "mlst_st", [normalize_typing_value(value) for value in values])
+        elif key == "serotype":
+            add_in_clause(clauses, params, "serotype_result", values)
+        elif key == "source":
+            add_in_clause(clauses, params, "sample_source", values)
+        elif key == "year":
+            clauses.append("(" + " OR ".join(["collection_date LIKE ?" for _ in values]) + ")")
+            params.extend([f"%{value}%" for value in values])
+        elif key == "owner":
+            add_in_clause(clauses, params, "owner", values)
+        elif key == "institution":
+            add_in_clause(clauses, params, "owner_group", values)
+        elif key == "completeness_min":
+            add_numeric_threshold_clause(clauses, params, "completeness", values, ">=")
+        elif key == "contamination_max":
+            add_numeric_threshold_clause(clauses, params, "contamination", values, "<=")
+    advanced_sql, advanced_params = build_advanced_sample_filter_sql(payload.get("advanced_filter"))
+    if advanced_sql:
+        clauses.append(advanced_sql)
+        params.extend(advanced_params)
+    return " AND ".join(clauses), params
+
+
+def fast_column_filter_fields(key: str) -> list[str]:
+    if key == "sample":
+        return ["sample_name", "genome_id", "sample_alias", "sample_key"]
+    if key == "species":
+        return ["species_name", "mlst_species_name", "pathogen_type"]
+    if key == "typing":
+        return ["mlst_st", "serotype_result"]
+    if key == "source":
+        return ["sample_source", "country", "collection_date", "sample_type", "sequencing_method"]
+    if key == "status":
+        return ["metadata_status_cache", "analysis_status_cache"]
+    return ["sample_name"]
+
+
+def add_in_clause(clauses: list[str], params: list[Any], field: str, values: list[str]) -> None:
+    cleaned = [str(value or "").strip() for value in values if str(value or "").strip()]
+    if not cleaned:
+        return
+    placeholders = ", ".join(["?"] * len(cleaned))
+    clauses.append(f"{field} IN ({placeholders})")
+    params.extend(cleaned)
+
+
+def add_numeric_threshold_clause(clauses: list[str], params: list[Any], field: str, values: list[str], operator: str) -> None:
+    numeric_values = [parse_float_value(value) for value in values]
+    numeric_values = [value for value in numeric_values if value is not None]
+    if not numeric_values or operator not in {">=", "<="}:
+        return
+    threshold = numeric_values[0]
+    clauses.append(f"({field} != '' AND CAST({field} AS REAL) {operator} ?)")
+    params.append(threshold)
+
+
+def build_advanced_sample_filter_sql(raw_filter: Any) -> tuple[str, list[Any]]:
+    advanced_filter = normalize_advanced_sample_filter(raw_filter)
+    conditions = advanced_filter.get("conditions") or []
+    if not conditions:
+        return "", []
+    logic = " OR " if advanced_filter.get("logic") == "or" else " AND "
+    clauses: list[str] = []
+    params: list[Any] = []
+    for condition in conditions:
+        clause, condition_params = advanced_sample_condition_sql(condition)
+        if clause:
+            clauses.append(clause)
+            params.extend(condition_params)
+    if not clauses:
+        return "", []
+    return "(" + logic.join(clauses) + ")", params
+
+
+def advanced_filter_requires_fallback(raw_filter: Any) -> bool:
+    advanced_filter = normalize_advanced_sample_filter(raw_filter)
+    return False
+
+
+def advanced_sample_condition_sql(condition: dict[str, str]) -> tuple[str, list[Any]]:
+    field_key = condition.get("field") or ""
+    if field_key.startswith("metadata:"):
+        return advanced_metadata_condition_sql(field_key.split(":", 1)[1], condition)
+    field = ADVANCED_SAMPLE_FILTER_FIELDS.get(field_key)
+    if not field:
+        return "", []
+    op = condition.get("op") or "contains"
+    value = str(condition.get("value") or "").strip()
+    sql_expr = str(field["sql"])
+    if op == "empty":
+        return f"(TRIM(CAST({sql_expr} AS TEXT)) = '')", []
+    if op == "not_empty":
+        return f"(TRIM(CAST({sql_expr} AS TEXT)) != '')", []
+    if not value:
+        return "", []
+    if op in {"gt", "gte", "lt", "lte"}:
+        numeric_value = parse_float_value(value)
+        if numeric_value is None:
+            return "", []
+        operator = {"gt": ">", "gte": ">=", "lt": "<", "lte": "<="}[op]
+        return f"({sql_expr} != '' AND CAST({sql_expr} AS REAL) {operator} ?)", [numeric_value]
+    text_expr = f"LOWER(CAST({sql_expr} AS TEXT))"
+    text_value = value.lower()
+    if op in {"in", "not_in"}:
+        values = split_advanced_filter_values(value)
+        if not values:
+            return "", []
+        placeholders = ", ".join(["?"] * len(values))
+        operator = "NOT IN" if op == "not_in" else "IN"
+        return f"({text_expr} {operator} ({placeholders}))", [item.lower() for item in values]
+    if op == "eq":
+        return f"({text_expr} = ?)", [text_value]
+    if op == "neq":
+        return f"({text_expr} != ?)", [text_value]
+    if op == "starts_with":
+        return f"({text_expr} LIKE ?)", [f"{text_value}%"]
+    if op == "ends_with":
+        return f"({text_expr} LIKE ?)", [f"%{text_value}"]
+    if op == "not_contains":
+        return f"({text_expr} NOT LIKE ?)", [f"%{text_value}%"]
+    return f"({text_expr} LIKE ?)", [f"%{text_value}%"]
+
+
+def advanced_metadata_condition_sql(field_key: str, condition: dict[str, str]) -> tuple[str, list[Any]]:
+    metadata_key = str(field_key or "").strip()
+    if not metadata_key:
+        return "", []
+    op = condition.get("op") or "contains"
+    value = str(condition.get("value") or "").strip()
+    base = "sample_library_metadata_index.sample_key = sample_library.sample_key AND sample_library_metadata_index.field_key = ?"
+    exists_prefix = f"EXISTS (SELECT 1 FROM sample_library_metadata_index WHERE {base}"
+    if op == "empty":
+        return f"(NOT {exists_prefix} AND TRIM(value_text) != ''))", [metadata_key]
+    if op == "not_empty":
+        return f"({exists_prefix} AND TRIM(value_text) != ''))", [metadata_key]
+    if not value:
+        return "", []
+    if op in {"gt", "gte", "lt", "lte"}:
+        numeric_value = parse_float_value(value)
+        if numeric_value is None:
+            return "", []
+        operator = {"gt": ">", "gte": ">=", "lt": "<", "lte": "<="}[op]
+        return f"({exists_prefix} AND TRIM(value_text) != '' AND CAST(value_text AS REAL) {operator} ?))", [metadata_key, numeric_value]
+    text_value = value.lower()
+    if op in {"in", "not_in"}:
+        values = split_advanced_filter_values(value)
+        if not values:
+            return "", []
+        placeholders = ", ".join(["?"] * len(values))
+        if op == "not_in":
+            return f"(NOT {exists_prefix} AND value_lower IN ({placeholders})))", [metadata_key, *[item.lower() for item in values]]
+        return f"({exists_prefix} AND value_lower IN ({placeholders})))", [metadata_key, *[item.lower() for item in values]]
+    if op == "eq":
+        return f"({exists_prefix} AND value_lower = ?))", [metadata_key, text_value]
+    if op == "neq":
+        return f"(NOT {exists_prefix} AND value_lower = ?))", [metadata_key, text_value]
+    if op == "starts_with":
+        return f"({exists_prefix} AND value_lower LIKE ?))", [metadata_key, f"{text_value}%"]
+    if op == "ends_with":
+        return f"({exists_prefix} AND value_lower LIKE ?))", [metadata_key, f"%{text_value}"]
+    if op == "not_contains":
+        return f"(NOT {exists_prefix} AND value_lower LIKE ?))", [metadata_key, f"%{text_value}%"]
+    return f"({exists_prefix} AND value_lower LIKE ?))", [metadata_key, f"%{text_value}%"]
+
+
+def fast_sample_order_sql(sort: dict[str, str]) -> str:
+    direction = "ASC" if sort.get("direction") == "asc" else "DESC"
+    key = sort.get("key") or "updated_at"
+    fields = {
+        "sample": "sample_name",
+        "species": "species_name",
+        "typing": "mlst_st",
+        "source": "sample_source",
+        "status": "metadata_status_cache",
+        "updated_at": "updated_at",
+        "mlst_st": "mlst_st",
+        "serotype": "serotype_result",
+        "sample_source": "sample_source",
+        "owner": "owner",
+    }
+    field = fields.get(key, "updated_at")
+    return f"{field} {direction}, sample_name ASC"
+
+
+def build_samples_summary_sql(manager: SampleLibraryManager, payload: dict[str, Any], acl: dict[str, str]) -> dict[str, Any] | None:
+    try:
+        templates = manager.list_metadata_templates()
+        where_sql, where_params = build_sample_aggregate_where(payload, acl, normalize_sample_filters(payload.get("filters")), templates)
+        with manager.store.connect() as conn:
+            conn.execute("DROP TABLE IF EXISTS temp.sample_summary_matched")
+            conn.execute(
+                f"""
+                CREATE TEMP TABLE sample_summary_matched AS
+                SELECT sample_key
+                FROM sample_library
+                WHERE {where_sql}
+                """,
+                where_params,
+            )
+            conn.execute("CREATE INDEX IF NOT EXISTS temp.idx_sample_summary_matched_key ON sample_summary_matched (sample_key)")
+            row = conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS total,
+                    SUM(CASE WHEN analysis_status_cache != '' THEN 1 ELSE 0 END) AS analyzed,
+                    SUM(CASE WHEN metadata_status_cache = 'complete' THEN 1 ELSE 0 END) AS metadata_complete,
+                    SUM(CASE WHEN metadata_status_cache = 'missing_required' THEN 1 ELSE 0 END) AS missing_required,
+                    COUNT(DISTINCT NULLIF(COALESCE(NULLIF(species_name, ''), NULLIF(mlst_species_name, '')), '')) AS species_count
+                FROM sample_library
+                JOIN sample_summary_matched USING (sample_key)
+                """,
+            ).fetchone()
+
+        scope = normalized_scope_for_acl(payload.get("scope") or "main", acl)
+        return {
+            "scope": scope,
+            "total": int(row["total"] or 0),
+            "analyzed": int(row["analyzed"] or 0),
+            "metadata_complete": int(row["metadata_complete"] or 0),
+            "missing_required": int(row["missing_required"] or 0),
+            "species_count": int(row["species_count"] or 0),
+            "st_top": sql_top_counts_for_matched(conn, "NULLIF(mlst_st, '')", 10),
+            "serotype_top": sql_top_counts_for_matched(conn, "NULLIF(serotype_result, '')", 10),
+            "source_distribution": sql_top_counts_for_matched(conn, "NULLIF(sample_source, '')", 12),
+            "year_distribution": sql_top_counts_for_matched(conn, sample_year_sql(), 12),
+            "resistance_top": sql_hit_top_counts_for_matched(conn, "resistance", 14),
+            "virulence_top": sql_hit_top_counts_for_matched(conn, "virulence", 14),
+            "amr_mutation_top": sql_hit_top_counts_for_matched(conn, "amr_mutation", 14),
+        }
+    except sqlite3.Error:
+        return None
+
+
+def build_sample_facets_sql(manager: SampleLibraryManager, payload: dict[str, Any], acl: dict[str, str]) -> dict[str, Any] | None:
+    try:
+        templates = manager.list_metadata_templates()
+        filters = normalize_sample_filters(payload.get("filters"))
+        advanced_filter = normalize_advanced_sample_filter(payload.get("advanced_filter"))
+        has_search = bool(str(payload.get("search") or "").strip())
+        use_matched_cache = has_search or bool(advanced_filter.get("conditions"))
+        matched_cache: dict[str, str] = {}
+        temp_tables: list[str] = []
+
+        def filters_cache_key(facet_filters: dict[str, list[str]]) -> str:
+            return json.dumps({key: facet_filters[key] for key in sorted(facet_filters)}, ensure_ascii=False, sort_keys=True)
+
+        def matched_table(conn: sqlite3.Connection, facet_filters: dict[str, list[str]]) -> str:
+            cache_key = filters_cache_key(facet_filters)
+            existing = matched_cache.get(cache_key)
+            if existing:
+                return existing
+            table_name = f"sample_facets_matched_{len(matched_cache)}"
+            where_sql, where_params = build_sample_aggregate_where(payload, acl, facet_filters, templates)
+            conn.execute(f"DROP TABLE IF EXISTS temp.{table_name}")
+            conn.execute(
+                f"""
+                CREATE TEMP TABLE {table_name} AS
+                SELECT sample_key
+                FROM sample_library
+                WHERE {where_sql}
+                """,
+                where_params,
+            )
+            conn.execute(f"CREATE INDEX IF NOT EXISTS temp.idx_{table_name}_key ON {table_name} (sample_key)")
+            matched_cache[cache_key] = table_name
+            temp_tables.append(table_name)
+            return table_name
+
+        def facet_counts(conn: sqlite3.Connection, facet_key: str, value_expr: str, limit: int) -> list[dict[str, Any]]:
+            facet_filters = filters_without_facet(filters, facet_key)
+            if not use_matched_cache:
+                where_sql, where_params = build_sample_aggregate_where(payload, acl, facet_filters, templates)
+                return sql_top_counts(manager, where_sql, where_params, value_expr, limit)
+            return sql_top_counts_for_matched_table(conn, matched_table(conn, facet_filters), value_expr, limit)
+
+        with manager.store.connect() as conn:
+            try:
+                facets = {
+                    "metadata_status": facet_counts(conn, "metadata_status", "NULLIF(metadata_status_cache, '')", 20),
+                    "analysis_status": facet_counts(conn, "analysis_status", analysis_status_sql(), 20),
+                    "mlst_st": facet_counts(conn, "mlst_st", "NULLIF(mlst_st, '')", 100),
+                    "serotype": facet_counts(conn, "serotype", "NULLIF(serotype_result, '')", 100),
+                    "source": facet_counts(conn, "source", "NULLIF(sample_source, '')", 100),
+                    "year": facet_counts(conn, "year", sample_year_sql(), 50),
+                    "owner": facet_counts(conn, "owner", "NULLIF(owner, '')", 100),
+                    "institution": facet_counts(conn, "institution", "NULLIF(owner_group, '')", 100),
+                }
+            finally:
+                for table_name in temp_tables:
+                    conn.execute(f"DROP TABLE IF EXISTS temp.{table_name}")
+        return {"scope": normalized_scope_for_acl(payload.get("scope") or "main", acl), "facets": facets}
+    except sqlite3.Error:
+        return None
+
+
+def filters_without_facet(filters: dict[str, list[str]], facet_key: str) -> dict[str, list[str]]:
+    omit = {
+        "metadata_status": {"metadata_status"},
+        "analysis_status": {"analysis_status", "archive"},
+        "mlst_st": {"mlst_st"},
+        "serotype": {"serotype"},
+        "source": {"source"},
+        "year": {"year"},
+        "owner": {"owner"},
+        "institution": {"institution"},
+    }.get(facet_key, {facet_key})
+    return {key: values for key, values in filters.items() if key not in omit}
+
+
+def build_sample_aggregate_where(
+    payload: dict[str, Any],
+    acl: dict[str, str],
+    filters: dict[str, list[str]],
+    templates: list[dict[str, Any]],
+) -> tuple[str, list[Any]]:
+    scope = normalized_scope_for_acl(payload.get("scope") or "main", acl)
+    clauses = ["library_scope = ?"]
+    params: list[Any] = [scope]
+    if acl.get("role") != "admin":
+        if scope == "main":
+            clauses.append("(visibility_scope = 'public' OR owner_group = ?)")
+            params.append(acl.get("group_name") or "")
+        else:
+            clauses.append("owner = ?")
+            params.append(acl.get("username") or "")
+
+    search = str(payload.get("search") or "").strip().lower()
+    if search:
+        fields = ["sample_name", "genome_id", "sample_alias", "task_name", "species_name", "pathogen_type", "owner", "owner_group", "mlst_st", "serotype_result", "sample_source"]
+        clauses.append("(" + " OR ".join([f"LOWER({field}) LIKE ?" for field in fields]) + ")")
+        params.extend([f"%{search}%"] * len(fields))
+
+    for key, values in filters.items():
+        if key.startswith("column:"):
+            query = " ".join(values).lower()
+            fields = fast_column_filter_fields(key.split(":", 1)[1])
+            clauses.append("(" + " OR ".join([f"LOWER({field}) LIKE ?" for field in fields]) + ")")
+            params.extend([f"%{query}%"] * len(fields))
+        elif key == "metadata_status":
+            add_in_clause(clauses, params, "metadata_status_cache", values)
+        elif key == "analysis_status":
+            status_clauses = []
+            if "pending" in values:
+                status_clauses.append("(analysis_status_cache = '')")
+            if any(value in {"completed", "complete", "skipped_unchanged"} for value in values):
+                status_clauses.append("(analysis_status_cache != '')")
+            explicit = [value for value in values if value not in {"pending", "completed", "complete"}]
+            if explicit:
+                placeholders = ", ".join(["?"] * len(explicit))
+                status_clauses.append(f"analysis_status_cache IN ({placeholders})")
+                params.extend(explicit)
+            if status_clauses:
+                clauses.append("(" + " OR ".join(status_clauses) + ")")
+        elif key == "archive":
+            archive_clauses: list[str] = []
+            for value in values:
+                if value == "__analysis_pending__":
+                    archive_clauses.append("(analysis_status_cache = '')")
+                elif value == "__complete__":
+                    archive_clauses.append("(metadata_status_cache = 'complete')")
+                elif value == "__missing_required__":
+                    archive_clauses.append("(metadata_status_cache = 'missing_required')")
+                elif value == "__missing_recommended__":
+                    archive_clauses.append("(metadata_status_cache = 'missing_recommended')")
+            if archive_clauses:
+                clauses.append("(" + " OR ".join(archive_clauses) + ")")
+        elif key == "mlst_st":
+            add_in_clause(clauses, params, "mlst_st", [normalize_typing_value(value) for value in values])
+        elif key == "serotype":
+            add_in_clause(clauses, params, "serotype_result", values)
+        elif key == "source":
+            add_in_clause(clauses, params, "sample_source", values)
+        elif key == "year":
+            clauses.append("(" + " OR ".join(["collection_date LIKE ?" for _ in values]) + ")")
+            params.extend([f"%{value}%" for value in values])
+        elif key == "owner":
+            add_in_clause(clauses, params, "owner", values)
+        elif key == "institution":
+            add_in_clause(clauses, params, "owner_group", values)
+        elif key == "completeness_min":
+            add_numeric_threshold_clause(clauses, params, "completeness", values, ">=")
+        elif key == "contamination_max":
+            add_numeric_threshold_clause(clauses, params, "contamination", values, "<=")
+    advanced_sql, advanced_params = build_advanced_sample_filter_sql(payload.get("advanced_filter"))
+    if advanced_sql:
+        clauses.append(advanced_sql)
+        params.extend(advanced_params)
+    return " AND ".join(clauses), params
+
+
+def sql_top_counts(manager: SampleLibraryManager, where_sql: str, where_params: list[Any], value_expr: str, limit: int) -> list[dict[str, Any]]:
+    with manager.store.connect() as conn:
+        rows = conn.execute(
+            f"""
+            SELECT value, COUNT(*) AS count
+            FROM (
+                SELECT {value_expr} AS value
+                FROM sample_library
+                WHERE {where_sql}
+            )
+            WHERE value IS NOT NULL AND TRIM(CAST(value AS TEXT)) != ''
+            GROUP BY value
+            ORDER BY count DESC, value ASC
+            LIMIT ?
+            """,
+            [*where_params, limit],
+        ).fetchall()
+    return [{"value": str(row["value"]), "label": str(row["value"]), "count": int(row["count"] or 0)} for row in rows]
+
+
+def sql_top_counts_for_matched(conn: sqlite3.Connection, value_expr: str, limit: int) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        f"""
+        SELECT value, COUNT(*) AS count
+        FROM (
+            SELECT {value_expr} AS value
+            FROM sample_library
+            JOIN sample_summary_matched USING (sample_key)
+        )
+        WHERE value IS NOT NULL AND TRIM(CAST(value AS TEXT)) != ''
+        GROUP BY value
+        ORDER BY count DESC, value ASC
+        LIMIT ?
+        """,
+        (limit,),
+    ).fetchall()
+    return [{"value": str(row["value"]), "label": str(row["value"]), "count": int(row["count"] or 0)} for row in rows]
+
+
+def sql_top_counts_for_matched_table(conn: sqlite3.Connection, table_name: str, value_expr: str, limit: int) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        f"""
+        SELECT value, COUNT(*) AS count
+        FROM (
+            SELECT {value_expr} AS value
+            FROM sample_library
+            JOIN {table_name} USING (sample_key)
+        )
+        WHERE value IS NOT NULL AND TRIM(CAST(value AS TEXT)) != ''
+        GROUP BY value
+        ORDER BY count DESC, value ASC
+        LIMIT ?
+        """,
+        (limit,),
+    ).fetchall()
+    return [{"value": str(row["value"]), "label": str(row["value"]), "count": int(row["count"] or 0)} for row in rows]
+
+
+def sql_hit_top_counts_for_matched(conn: sqlite3.Connection, hit_type: str, limit: int) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        """
+        SELECT MIN(hit.value_text) AS value, COUNT(*) AS count
+        FROM sample_summary_matched
+        JOIN sample_library_hit_index AS hit
+          ON hit.sample_key = sample_summary_matched.sample_key
+        WHERE hit.hit_type = ?
+          AND TRIM(hit.value_text) != ''
+        GROUP BY hit.value_lower
+        ORDER BY count DESC, value ASC
+        LIMIT ?
+        """,
+        (hit_type, limit),
+    ).fetchall()
+    return [{"value": str(row["value"]), "label": str(row["value"]), "count": int(row["count"] or 0)} for row in rows]
+
+
+def analysis_status_sql() -> str:
+    return "CASE WHEN analysis_status_cache != '' THEN analysis_status_cache ELSE 'pending' END"
+
+
+def sample_year_sql() -> str:
+    return "CASE WHEN collection_date GLOB '[12][0-9][0-9][0-9]*' THEN substr(collection_date, 1, 4) ELSE '' END"
+
+
+def query_visible_sample_records(
+    manager: SampleLibraryManager,
+    payload: dict[str, Any],
+    acl: dict[str, str],
+    *,
+    include_search: bool = True,
+    include_filters: bool = True,
+) -> list[dict[str, Any]]:
+    fast_records = query_visible_sample_records_sql(manager, payload, acl, include_search=include_search, include_filters=include_filters)
+    if fast_records is not None:
+        return fast_records
+    records = manager.list_visible(scope=normalized_scope_for_acl(payload.get("scope") or "main", acl), **acl)
+    selected_keys = {str(item or "").strip() for item in (payload.get("selected_sample_keys") or payload.get("sample_keys") or []) if str(item or "").strip()}
+    if selected_keys:
+        records = [record for record in records if str(record.get("sample_key") or "") in selected_keys]
+    search = str(payload.get("search") or "").strip().lower() if include_search else ""
+    if search:
+        records = [record for record in records if sample_record_matches_search(record, search)]
+    filters = normalize_sample_filters(payload.get("filters")) if include_filters else {}
+    if filters:
+        records = [record for record in records if sample_record_matches_filters(record, filters)]
+    advanced_filter = normalize_advanced_sample_filter(payload.get("advanced_filter")) if include_filters else {"logic": "and", "conditions": []}
+    if advanced_filter.get("conditions"):
+        records = [record for record in records if sample_record_matches_advanced_filter(record, advanced_filter)]
+    return sort_sample_records(records, normalize_sample_sort(payload.get("sort")))
+
+
+def query_visible_sample_records_sql(
+    manager: SampleLibraryManager,
+    payload: dict[str, Any],
+    acl: dict[str, str],
+    *,
+    include_search: bool = True,
+    include_filters: bool = True,
+) -> list[dict[str, Any]] | None:
+    selected_keys = [str(item or "").strip() for item in (payload.get("selected_sample_keys") or payload.get("sample_keys") or []) if str(item or "").strip()]
+    if len(selected_keys) > 800:
+        return None
+    filters = normalize_sample_filters(payload.get("filters")) if include_filters else {}
+    if any(not is_fast_sample_filter(key) for key in filters):
+        return None
+    query_payload = dict(payload)
+    if not include_search:
+        query_payload["search"] = ""
+    if not include_filters:
+        query_payload["filters"] = {}
+        query_payload["advanced_filter"] = {"logic": "and", "conditions": []}
+    sort = normalize_sample_sort(query_payload.get("sort"))
+    where_sql, params = build_fast_sample_where(query_payload, acl, filters)
+    order_sql = fast_sample_order_sql(sort)
+    try:
+        with manager.store.connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT
+                    {SAMPLE_LIBRARY_COLUMNS}
+                FROM sample_library
+                WHERE {where_sql}
+                ORDER BY {order_sql}
+                """,
+                params,
+            ).fetchall()
+    except sqlite3.Error:
+        return None
+    metadata_templates = manager.list_metadata_templates()
+    return [
+        manager._enrich_record_permissions(dict(row), role=acl["role"], username=acl["username"], group_name=acl["group_name"], list_view=True, metadata_templates=metadata_templates)
+        for row in rows
+    ]
+
+
+def query_visible_sample_projection_sql(
+    manager: SampleLibraryManager,
+    payload: dict[str, Any],
+    acl: dict[str, str],
+    *,
+    select_sql: str,
+    include_search: bool = True,
+    include_filters: bool = True,
+    require_editable: bool = False,
+    require_final_fasta: bool = False,
+) -> list[dict[str, Any]] | None:
+    selected_keys = [str(item or "").strip() for item in (payload.get("selected_sample_keys") or payload.get("sample_keys") or []) if str(item or "").strip()]
+    if len(selected_keys) > 800:
+        return None
+    filters = normalize_sample_filters(payload.get("filters")) if include_filters else {}
+    if any(not is_fast_sample_filter(key) for key in filters):
+        return None
+    query_payload = dict(payload)
+    if not include_search:
+        query_payload["search"] = ""
+    if not include_filters:
+        query_payload["filters"] = {}
+        query_payload["advanced_filter"] = {"logic": "and", "conditions": []}
+    sort = normalize_sample_sort(query_payload.get("sort"))
+    where_sql, params = build_fast_sample_where(query_payload, acl, filters)
+    extra_clauses: list[str] = []
+    if require_editable:
+        editable_sql, editable_params = sample_editable_sql(payload, acl)
+        if not editable_sql:
+            return []
+        extra_clauses.append(editable_sql)
+        params.extend(editable_params)
+    if require_final_fasta:
+        extra_clauses.append("TRIM(final_fasta_path) != ''")
+    if extra_clauses:
+        where_sql = f"{where_sql} AND " + " AND ".join(extra_clauses)
+    order_sql = fast_sample_order_sql(sort)
+    try:
+        with manager.store.connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT {select_sql}
+                FROM sample_library
+                WHERE {where_sql}
+                ORDER BY {order_sql}
+                """,
+                params,
+            ).fetchall()
+    except sqlite3.Error:
+        return None
+    return [dict(row) for row in rows]
+
+
+def sample_editable_sql(payload: dict[str, Any], acl: dict[str, str]) -> tuple[str, list[Any]]:
+    scope = normalized_scope_for_acl(payload.get("scope") or "main", acl)
+    role = acl.get("role") or ""
+    username = acl.get("username") or ""
+    if scope == "main":
+        return ("1 = 1", []) if role == "admin" else ("", [])
+    return ("owner = ?", [username])
+
+
+def tree_sample_keys_from_filtered_query(manager: SampleLibraryManager, payload: dict[str, Any], acl: dict[str, str]) -> list[str]:
+    rows = query_visible_sample_projection_sql(
+        manager,
+        payload,
+        acl,
+        select_sql="sample_key",
+        require_final_fasta=True,
+    )
+    if rows is not None:
+        return list(dict.fromkeys([str(row.get("sample_key") or "").strip() for row in rows if str(row.get("sample_key") or "").strip()]))
+    records = query_visible_sample_records(manager, payload, acl)
+    return list(dict.fromkeys([
+        str(record.get("sample_key") or "").strip()
+        for record in records
+        if str(record.get("sample_key") or "").strip() and str(record.get("final_fasta_path") or "").strip()
+    ]))
+
+
+def resolve_analysis_sample_keys(manager: SampleLibraryManager, payload: dict[str, Any], acl: dict[str, str]) -> list[str]:
+    if str(payload.get("selection_scope") or "").strip() == "filtered":
+        rows = query_visible_sample_projection_sql(
+            manager,
+            payload,
+            acl,
+            select_sql="sample_key",
+            require_editable=True,
+            require_final_fasta=True,
+        )
+        if rows is not None:
+            return list(dict.fromkeys([str(row.get("sample_key") or "").strip() for row in rows if str(row.get("sample_key") or "").strip()]))
+        records = query_visible_sample_records(manager, payload, acl)
+        return list(dict.fromkeys([
+            str(record.get("sample_key") or "").strip()
+            for record in records
+            if record.get("can_edit") and str(record.get("sample_key") or "").strip() and str(record.get("final_fasta_path") or "").strip()
+        ]))
+    return explicit_sample_keys(payload)
+
+
+def resolve_batch_update_sample_keys(manager: SampleLibraryManager, payload: dict[str, Any], acl: dict[str, str]) -> list[str]:
+    if str(payload.get("selection_scope") or "").strip() == "filtered":
+        rows = query_visible_sample_projection_sql(
+            manager,
+            payload,
+            acl,
+            select_sql="sample_key",
+            require_editable=True,
+        )
+        if rows is not None:
+            return list(dict.fromkeys([str(row.get("sample_key") or "").strip() for row in rows if str(row.get("sample_key") or "").strip()]))
+        records = query_visible_sample_records(manager, payload, acl)
+        return list(dict.fromkeys([
+            str(record.get("sample_key") or "").strip()
+            for record in records
+            if record.get("can_edit") and str(record.get("sample_key") or "").strip()
+        ]))
+    return explicit_sample_keys(payload)
+
+
+def explicit_sample_keys(payload: dict[str, Any]) -> list[str]:
+    sample_keys = [str(item or "").strip() for item in payload.get("sample_keys") or []]
+    return list(dict.fromkeys([item for item in sample_keys if item]))
+
+
+def normalize_sample_sort(raw_sort: Any) -> dict[str, str]:
+    raw = raw_sort if isinstance(raw_sort, dict) else {}
+    key = str(raw.get("key") or "updated_at").strip() or "updated_at"
+    allowed = {"sample", "species", "typing", "source", "status", "updated_at", "mlst_st", "serotype", "sample_source", "owner"}
+    return {"key": key if key in allowed else "updated_at", "direction": "asc" if str(raw.get("direction") or "").lower() == "asc" else "desc"}
+
+
+def normalize_sample_filters(raw_filters: Any) -> dict[str, list[str]]:
+    raw = raw_filters if isinstance(raw_filters, dict) else {}
+    filters: dict[str, list[str]] = {}
+    for key, raw_value in raw.items():
+        values = raw_value if isinstance(raw_value, list) else [raw_value]
+        cleaned = [str(value or "").strip() for value in values if str(value or "").strip()]
+        if cleaned:
+            filters[str(key or "").strip()] = cleaned
+    return {key: value for key, value in filters.items() if key}
+
+
+def normalize_advanced_sample_filter(raw_filter: Any) -> dict[str, Any]:
+    raw = raw_filter if isinstance(raw_filter, dict) else {}
+    logic = "or" if str(raw.get("logic") or "").lower() == "or" else "and"
+    conditions: list[dict[str, str]] = []
+    for raw_condition in raw.get("conditions") or []:
+        if not isinstance(raw_condition, dict):
+            continue
+        field = str(raw_condition.get("field") or "").strip()
+        op = str(raw_condition.get("op") or "contains").strip()
+        value = str(raw_condition.get("value") or "").strip()
+        if field not in ADVANCED_SAMPLE_FILTER_FIELDS and not field.startswith("metadata:"):
+            continue
+        if op not in {"contains", "not_contains", "in", "not_in", "eq", "neq", "starts_with", "ends_with", "gt", "gte", "lt", "lte", "empty", "not_empty"}:
+            op = "contains"
+        if op not in {"empty", "not_empty"} and not value:
+            continue
+        conditions.append({"field": field, "op": op, "value": value})
+    return {"logic": logic, "conditions": conditions[:20]}
+
+
+def sample_record_matches_search(record: dict[str, Any], search: str) -> bool:
+    haystack = " ".join(str(value or "") for value in [
+        record.get("sample_name"), record.get("genome_id"), record.get("sample_alias"), record.get("task_name"),
+        record.get("species_name"), record.get("pathogen_type"), record.get("owner"), record.get("owner_group"),
+        record.get("mlst_st"), record.get("serotype_result"), record.get("sample_source"),
+        metadata_value(record, "ward_department"), metadata_value(record, "surveillance_source"),
+    ]).lower()
+    return search in haystack
+
+
+def sample_record_matches_filters(record: dict[str, Any], filters: dict[str, list[str]]) -> bool:
+    for key, values in filters.items():
+        if key == "metadata_status":
+            if str(record.get("metadata_completion_status") or "") not in values:
+                return False
+        elif key == "analysis_status":
+            current = metadata_value(record, "analysis_status")
+            if not any(value == current or (value == "completed" and bool(current)) or (value == "pending" and not current) for value in values):
+                return False
+        elif key == "mlst_st":
+            if normalize_typing_value(record.get("mlst_st")) not in {normalize_typing_value(value) for value in values}:
+                return False
+        elif key == "serotype":
+            if normalize_typing_value(record.get("serotype_result")) not in {normalize_typing_value(value) for value in values}:
+                return False
+        elif key == "source":
+            if str(record.get("sample_source") or "").strip() not in values:
+                return False
+        elif key == "year":
+            if sample_collection_year(record.get("collection_date")) not in values:
+                return False
+        elif key in {"owner", "institution"}:
+            if not {str(record.get("owner") or "").strip(), str(record.get("owner_group") or "").strip()}.intersection(values):
+                return False
+        elif key == "completeness_min":
+            threshold = first_numeric_filter_value(values)
+            current = parse_float_value(record.get("completeness"))
+            if threshold is not None and (current is None or current < threshold):
+                return False
+        elif key == "contamination_max":
+            threshold = first_numeric_filter_value(values)
+            current = parse_float_value(record.get("contamination"))
+            if threshold is not None and (current is None or current > threshold):
+                return False
+        elif key.startswith("column:"):
+            if " ".join(values).lower() not in sample_table_value(record, key.split(":", 1)[1]).lower():
+                return False
+        elif key == "archive":
+            if not sample_record_matches_archive_filter(record, values):
+                return False
+    return True
+
+
+def sample_record_matches_advanced_filter(record: dict[str, Any], advanced_filter: dict[str, Any]) -> bool:
+    conditions = advanced_filter.get("conditions") or []
+    if not conditions:
+        return True
+    results = [sample_record_matches_advanced_condition(record, condition) for condition in conditions]
+    return any(results) if advanced_filter.get("logic") == "or" else all(results)
+
+
+def sample_record_matches_advanced_condition(record: dict[str, Any], condition: dict[str, str]) -> bool:
+    value = advanced_sample_record_value(record, condition.get("field") or "")
+    text = str(value or "").strip()
+    op = condition.get("op") or "contains"
+    target = str(condition.get("value") or "").strip()
+    if op == "empty":
+        return not text
+    if op == "not_empty":
+        return bool(text)
+    if op in {"gt", "gte", "lt", "lte"}:
+        current = parse_float_value(text)
+        expected = parse_float_value(target)
+        if current is None or expected is None:
+            return False
+        if op == "gt":
+            return current > expected
+        if op == "gte":
+            return current >= expected
+        if op == "lt":
+            return current < expected
+        return current <= expected
+    left = text.lower()
+    right = target.lower()
+    if op in {"in", "not_in"}:
+        values = {item.lower() for item in split_advanced_filter_values(target)}
+        matched = left in values
+        return not matched if op == "not_in" else matched
+    if op == "eq":
+        return left == right
+    if op == "neq":
+        return left != right
+    if op == "starts_with":
+        return left.startswith(right)
+    if op == "ends_with":
+        return left.endswith(right)
+    if op == "not_contains":
+        return right not in left
+    return right in left
+
+
+def advanced_sample_record_value(record: dict[str, Any], field: str) -> str:
+    if field.startswith("metadata:"):
+        return str(metadata_value(record, field.split(":", 1)[1]) or "")
+    if field == "species_name":
+        return str(record.get("species_name") or record.get("mlst_species_name") or "")
+    if field == "collection_year":
+        return sample_collection_year(record.get("collection_date"))
+    if field == "metadata_status":
+        return str(record.get("metadata_completion_status") or record.get("metadata_status_cache") or "")
+    if field == "analysis_status":
+        return str(metadata_value(record, "analysis_status") or record.get("analysis_status_cache") or "pending")
+    if field == "genome_length":
+        return str(record.get("total_length") or record.get("genome_length") or "")
+    return str(record.get(field) or "")
+
+
+def sample_record_matches_archive_filter(record: dict[str, Any], values: list[str]) -> bool:
+    status = str(record.get("metadata_completion_status") or "")
+    analyzed = bool(metadata_value(record, "analysis_status"))
+    return any(
+        (value == "__analysis_pending__" and not analyzed)
+        or (value == "__complete__" and status == "complete")
+        or (value == "__missing_recommended__" and status == "missing_recommended")
+        or (value == "__missing_required__" and status == "missing_required")
+        for value in values
+    )
+
+
+def sort_sample_records(records: list[dict[str, Any]], sort: dict[str, str]) -> list[dict[str, Any]]:
+    return sorted(records, key=lambda record: sample_table_value(record, sort["key"]).lower(), reverse=sort["direction"] != "asc")
+
+
+def sample_table_value(record: dict[str, Any], key: str) -> str:
+    if key == "sample":
+        values = [record.get("sample_name"), record.get("genome_id"), record.get("sample_alias"), record.get("sample_key")]
+    elif key == "species":
+        values = [record.get("species_name") or record.get("mlst_species_name"), record.get("pathogen_type")]
+    elif key == "typing":
+        values = [record.get("mlst_st"), record.get("serotype_result")]
+    elif key == "source":
+        values = [record.get("sample_source"), record.get("country"), record.get("collection_date"), record.get("sample_type"), record.get("sequencing_method")]
+    elif key == "status":
+        values = [record.get("metadata_completion_label"), record.get("metadata_missing_summary"), metadata_value(record, "analysis_status")]
+    elif key == "serotype":
+        values = [record.get("serotype_result")]
+    elif key == "sample_source":
+        values = [record.get("sample_source")]
+    else:
+        values = [record.get(key)]
+    return " ".join(str(value or "") for value in values)
+
+
+def build_samples_summary(records: list[dict[str, Any]], scope: str) -> dict[str, Any]:
+    return {
+        "scope": scope,
+        "total": len(records),
+        "analyzed": sum(1 for record in records if metadata_value(record, "analysis_status")),
+        "metadata_complete": sum(1 for record in records if record.get("metadata_completion_status") == "complete"),
+        "missing_required": sum(1 for record in records if record.get("metadata_completion_status") == "missing_required"),
+        "species_count": len({str(record.get("species_name") or record.get("mlst_species_name") or "").strip() for record in records if str(record.get("species_name") or record.get("mlst_species_name") or "").strip()}),
+        "st_top": top_counts([normalize_typing_value(record.get("mlst_st")) for record in records], 10),
+        "serotype_top": top_counts([normalize_typing_value(record.get("serotype_result")) for record in records], 10),
+        "source_distribution": top_counts([str(record.get("sample_source") or "").strip() for record in records], 12),
+        "year_distribution": top_counts([sample_collection_year(record.get("collection_date")) for record in records], 12),
+        "resistance_top": top_counts(flatten_gene_values(records, "resistance_gene_hits"), 14),
+        "virulence_top": top_counts(flatten_gene_values(records, "virulence_gene_hits"), 14),
+        "amr_mutation_top": top_counts(flatten_gene_values(records, "amr_mutation_hits"), 14),
+    }
+
+
+def build_sample_facets(records: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    return {
+        "metadata_status": top_counts([record.get("metadata_completion_status") for record in records], 20),
+        "analysis_status": top_counts([metadata_value(record, "analysis_status") or "pending" for record in records], 20),
+        "mlst_st": top_counts([normalize_typing_value(record.get("mlst_st")) for record in records], 100),
+        "serotype": top_counts([normalize_typing_value(record.get("serotype_result")) for record in records], 100),
+        "source": top_counts([record.get("sample_source") for record in records], 100),
+        "year": top_counts([sample_collection_year(record.get("collection_date")) for record in records], 50),
+        "owner": top_counts([record.get("owner") for record in records], 100),
+        "institution": top_counts([record.get("owner_group") for record in records], 100),
+    }
+
+
+def top_counts(values: list[Any], limit: int) -> list[dict[str, Any]]:
+    counts: dict[str, int] = {}
+    for value in values:
+        label = str(value or "").strip()
+        if label:
+            counts[label] = counts.get(label, 0) + 1
+    return [{"value": value, "label": value, "count": count} for value, count in sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:limit]]
+
+
+def flatten_gene_values(records: list[dict[str, Any]], field: str) -> list[str]:
+    values: list[str] = []
+    for record in records:
+        raw = str(record.get(field) or metadata_value(record, f"analysis_{field}") or "")
+        values.extend(item.strip() for item in re.split(r"[,;；，\n]+", raw) if item.strip())
+    return values
+
+
+def metadata_value(record: dict[str, Any], key: str) -> str:
+    try:
+        items = json.loads(str(record.get("custom_metadata_json") or "[]"))
+    except Exception:
+        items = []
+    if not isinstance(items, list):
+        return ""
+    for item in items:
+        if isinstance(item, dict) and str(item.get("key") or "") == key:
+            value = item.get("value")
+            return "" if isinstance(value, (dict, list)) else str(value or "").strip()
+    return ""
+
+
+def tree_annotation_catalog(manager: SampleLibraryManager) -> list[dict[str, str]]:
+    catalog: list[dict[str, str]] = []
+    seen: set[str] = set()
+
+    def add_field(key: str, label: str) -> None:
+        normalized_key = str(key or "").strip()
+        if not normalized_key or normalized_key in seen:
+            return
+        catalog.append({"key": normalized_key, "label": str(label or normalized_key).strip() or normalized_key})
+        seen.add(normalized_key)
+
+    for item in DEFAULT_TREE_ANNOTATION_FIELDS:
+        add_field(item["key"], item["label"])
+    add_field("sample", "样本名称")
+    add_field("genome_id", "基因组编号")
+    add_field("collection_date", "采样日期")
+    add_field("metadata_status", "主档状态")
+    add_field("analysis_status", "分析状态")
+    add_field("owner", "负责人")
+    add_field("owner_group", "机构")
+    for key in sample_library_column_keys():
+        if key == "custom_metadata_json":
+            continue
+        label = ADVANCED_SAMPLE_FILTER_FIELDS.get(key, {}).get("label") or sample_field_label(key)
+        add_field(key, label)
+    for key, config in ADVANCED_SAMPLE_FILTER_FIELDS.items():
+        add_field(key, str(config.get("label") or key))
+    for item in manager.list_metadata_templates():
+        field_key = str(item.get("key") or item.get("field_key") or "").strip()
+        if field_key:
+            add_field(f"metadata:{field_key}", str(item.get("label") or field_key))
+    return catalog
+
+
+def tree_annotation_values_for_record(record: dict[str, Any]) -> dict[str, str]:
+    values: dict[str, str] = {
+        "sample": str(record.get("sample_name") or record.get("sample_key") or "").strip(),
+        "tree_id": tree_safe_id(str(record.get("sample_name") or record.get("sample_key") or "")),
+        "genome_id": str(record.get("genome_id") or record.get("sample_alias") or "").strip(),
+        "serotype": str(record.get("serotype_result") or "").strip(),
+        "source": str(record.get("sample_source") or record.get("country") or "").strip(),
+        "metadata_status": str(record.get("metadata_completion_label") or record.get("metadata_status_cache") or "").strip(),
+        "analysis_status": str(metadata_value(record, "analysis_status") or record.get("analysis_status_cache") or "pending").strip(),
+    }
+    for key, raw_value in record.items():
+        normalized_key = str(key or "").strip()
+        if not normalized_key or normalized_key in values:
+            continue
+        if isinstance(raw_value, (dict, list, tuple, set)):
+            continue
+        values[normalized_key] = str(raw_value or "").strip()
+    for item in parse_metadata_items(record.get("custom_metadata_json")):
+        metadata_key = str(item.get("key") or "").strip()
+        if metadata_key:
+            values[f"metadata:{metadata_key}"] = metadata_item_display_value(item)
+    return values
+
+
+def tree_gene_annotation_catalog(records: list[dict[str, Any]]) -> list[dict[str, str]]:
+    counts: dict[str, int] = {}
+    for record in records:
+        for gene in tree_record_gene_annotation_values(record):
+            counts[gene] = counts.get(gene, 0) + 1
+    return tree_gene_annotation_catalog_from_counts(counts)
+
+
+def tree_gene_annotation_catalog_from_values(values: Any) -> list[dict[str, str]]:
+    counts: dict[str, int] = {}
+    for gene_values in values:
+        if not isinstance(gene_values, dict):
+            continue
+        for gene in gene_values:
+            counts[gene] = counts.get(gene, 0) + 1
+    return tree_gene_annotation_catalog_from_counts(counts)
+
+
+def tree_gene_annotation_catalog_from_counts(counts: dict[str, int]) -> list[dict[str, str]]:
+    ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0].lower()))
+    return [
+        {
+            "key": tree_gene_key(gene),
+            "label": f"基因 {gene}",
+        }
+        for gene, _count in ordered
+    ]
+
+
+def unique_records_by_identity(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    unique: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    for record in records:
+        marker = id(record)
+        if marker in seen:
+            continue
+        seen.add(marker)
+        unique.append(record)
+    return unique
+
+
+def tree_record_gene_annotation_values(record: dict[str, Any]) -> dict[str, str]:
+    gene_sets = tree_record_gene_sets(record)
+    allele_map = tree_record_pubmlst_alleles(record)
+    values: dict[str, str] = {}
+    for gene, allele in allele_map.items():
+        values[gene] = allele
+    for genes in gene_sets.values():
+        for gene in genes:
+            values.setdefault(gene, "检出")
+    return values
+
+
+def tree_record_gene_sets(record: dict[str, Any]) -> dict[str, set[str]]:
+    metadata_items = parse_metadata_items(record.get("custom_metadata_json"))
+    return {
+        "resistance": extract_tree_genes(
+            record.get("resistance_gene_hits"),
+            metadata_items,
+            json_key="analysis_resistance_genes_json",
+            text_key="analysis_resistance_genes",
+        ),
+        "virulence": extract_tree_genes(
+            record.get("virulence_gene_hits"),
+            metadata_items,
+            json_key="analysis_virulence_genes_json",
+            text_key="analysis_virulence_genes",
+        ),
+    }
+
+
+def tree_record_pubmlst_alleles(record: dict[str, Any]) -> dict[str, str]:
+    metadata_items = parse_metadata_items(record.get("custom_metadata_json"))
+    allele_map: dict[str, str] = {}
+    best_path = Path(str(metadata_item_by_key(metadata_items, "analysis_pubmlst_allele_best_path") or "")).expanduser()
+    if not best_path.is_file():
+        best_path = discover_pubmlst_allele_best_path(record)
+    if best_path.is_file():
+        try:
+            with best_path.open("r", encoding="utf-8", errors="replace", newline="") as handle:
+                for row in csv.DictReader(handle, delimiter="\t"):
+                    locus = normalize_tree_gene_name(str(row.get("locus") or "").lstrip("'"))
+                    allele = normalize_tree_gene_name(row.get("allele"))
+                    if locus and allele:
+                        allele_map[locus] = allele
+        except OSError:
+            pass
+    if allele_map:
+        return allele_map
+    summary = str(metadata_item_by_key(metadata_items, "analysis_pubmlst_allele_hits") or "")
+    for item in re.split(r"[、,;；\n]+", summary):
+        text = str(item or "").strip()
+        if ":" not in text:
+            continue
+        locus, allele = text.split(":", 1)
+        locus = normalize_tree_gene_name(locus.lstrip("'"))
+        allele = normalize_tree_gene_name(allele)
+        if locus and allele:
+            allele_map[locus] = allele
+    return allele_map
+
+
+def discover_pubmlst_allele_best_path(record: dict[str, Any]) -> Path:
+    analysis_root = APP_ROOT / "data" / "analysis_runs"
+    candidates = [
+        str(record.get("sample_name") or "").strip(),
+        str(record.get("genome_id") or "").strip(),
+        str(record.get("sample_key") or "").strip().split("::")[-1],
+    ]
+    names = [item for item in unique_preserving_order(candidates) if item]
+    matched_paths: list[Path] = []
+    for name in names:
+        direct = analysis_root / name
+        if direct.is_dir():
+            matched_paths.extend(direct.rglob("*.pubmlst_allele_best.tsv"))
+    if not matched_paths and analysis_root.is_dir():
+        lowered_names = [name.lower() for name in names]
+        for path in analysis_root.rglob("*.pubmlst_allele_best.tsv"):
+            haystack = str(path).lower()
+            if any(name and name in haystack for name in lowered_names):
+                matched_paths.append(path)
+    if not matched_paths:
+        return Path("")
+    return max(matched_paths, key=lambda path: path.stat().st_mtime)
+
+
+def extract_tree_genes(raw_text: Any, metadata_items: list[dict[str, Any]], *, json_key: str, text_key: str) -> set[str]:
+    genes: set[str] = set()
+    json_value = metadata_item_by_key(metadata_items, json_key)
+    for item in parse_gene_json_list(json_value):
+        normalized = normalize_tree_gene_name(item)
+        if normalized:
+            genes.add(normalized)
+    if genes:
+        return genes
+    text_value = str(raw_text or metadata_item_by_key(metadata_items, text_key) or "")
+    for item in re.split(r"[、,;；\n]+", text_value):
+        normalized = normalize_tree_gene_name(item)
+        if normalized:
+            genes.add(normalized)
+    return genes
+
+
+def parse_gene_json_list(raw: Any) -> list[str]:
+    if isinstance(raw, list):
+        return [str(item) for item in raw]
+    try:
+        parsed = json.loads(str(raw or "[]"))
+    except Exception:
+        return []
+    if isinstance(parsed, list):
+        return [str(item) for item in parsed]
+    return []
+
+
+def metadata_item_by_key(items: list[dict[str, Any]], key: str) -> Any:
+    for item in items:
+        if isinstance(item, dict) and str(item.get("key") or "") == key:
+            return item.get("value")
+    return ""
+
+
+def normalize_tree_gene_name(value: Any) -> str:
+    text = str(value or "").strip()
+    if not text or text.startswith("等 ") or text.endswith(" 项"):
+        return ""
+    return re.sub(r"\s+", " ", text)
+
+
+def tree_gene_key(gene: str) -> str:
+    return f"gene:{gene}"
+
+
+def parse_tree_gene_key(key: str) -> str:
+    parts = str(key or "").split(":", 1)
+    if len(parts) != 2 or parts[0] != "gene":
+        return ""
+    return parts[1]
+
+
+def filter_tree_annotation_catalog(catalog: list[dict[str, str]], rows: list[dict[str, Any]]) -> list[dict[str, str]]:
+    filtered: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in catalog:
+        if not isinstance(item, dict):
+            continue
+        key = str(item.get("key") or "").strip()
+        if not key or key in seen:
+            continue
+        if key.startswith("gene:") or any(str((row or {}).get(key) or "").strip() for row in rows if isinstance(row, dict)):
+            filtered.append({"key": key, "label": str(item.get("label") or key).strip() or key})
+            seen.add(key)
+    return filtered
+
+
+def normalize_tree_annotation_fields(raw_items: Any, catalog: list[dict[str, str]]) -> list[dict[str, str]]:
+    catalog_by_key = {str(item.get("key") or ""): str(item.get("label") or item.get("key") or "") for item in catalog if isinstance(item, dict)}
+    normalized: list[dict[str, str]] = []
+    seen: set[str] = set()
+    source = raw_items if isinstance(raw_items, list) and raw_items else DEFAULT_TREE_ANNOTATION_FIELDS
+    for item in source:
+        key = str((item.get("key") if isinstance(item, dict) else item) or "").strip()
+        if not key or key in seen or key not in catalog_by_key:
+            continue
+        normalized.append({"key": key, "label": catalog_by_key.get(key) or key})
+        seen.add(key)
+        if len(normalized) >= 12:
+            break
+    if normalized:
+        return normalized
+    return [
+        {"key": item["key"], "label": catalog_by_key.get(item["key"], item["label"])}
+        for item in DEFAULT_TREE_ANNOTATION_FIELDS
+        if item["key"] in catalog_by_key
+    ] or list(DEFAULT_TREE_ANNOTATION_FIELDS)
+
+
+def unique_preserving_order(values: list[str]) -> list[str]:
+    items: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        normalized = str(value or "").strip()
+        if normalized and normalized not in seen:
+            items.append(normalized)
+            seen.add(normalized)
+    return items
+
+
+def sample_field_label(key: str) -> str:
+    return str(key or "").replace("_", " ").strip().title() or key
+
+
+def tree_safe_id(value: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", str(value or "sample")).strip("._") or "sample"
+
+
+def parse_metadata_items(raw: Any) -> list[dict[str, Any]]:
+    if isinstance(raw, list):
+        return [item for item in raw if isinstance(item, dict)]
+    try:
+        parsed = json.loads(str(raw or "[]"))
+    except Exception:
+        return []
+    return [item for item in parsed if isinstance(item, dict)] if isinstance(parsed, list) else []
+
+
+def metadata_item_display_value(item: dict[str, Any]) -> str:
+    value = item.get("value")
+    if isinstance(value, list):
+        return "、".join(str(item).strip() for item in value if str(item).strip())
+    if isinstance(value, dict):
+        return ""
+    return str(value or "").strip()
+
+
+def sample_library_column_keys() -> list[str]:
+    keys: list[str] = []
+    seen: set[str] = set()
+    for raw_item in str(SAMPLE_LIBRARY_COLUMNS or "").replace("\n", " ").split(","):
+        item = raw_item.strip()
+        if not item or "(" in item or ")" in item:
+            continue
+        key = item.split()[-1] if re.search(r"\s+AS\s+", item, re.IGNORECASE) else item.split()[0]
+        key = key.strip('"`[] ')
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key or ""):
+            continue
+        if len(key) <= 1 or key in seen:
+            continue
+        keys.append(key)
+        seen.add(key)
+    return keys
+
+
+def normalize_typing_value(value: Any) -> str:
+    text = str(value or "").strip()
+    return re.sub(r"(?i)^st\s*", "", text) if re.fullmatch(r"(?i)st\s*\d+", text) else text
+
+
+def sample_collection_year(value: Any) -> str:
+    match = re.search(r"(?:19|20)\d{2}", str(value or ""))
+    return match.group(0) if match else ""
+
+
+def int_or_default(value: Any, default: int) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def parse_float_value(value: Any) -> float | None:
+    try:
+        text = str(value or "").strip()
+        if not text:
+            return None
+        return float(text)
+    except (TypeError, ValueError):
+        return None
+
+
+def first_numeric_filter_value(values: list[str]) -> float | None:
+    for value in values:
+        parsed = parse_float_value(value)
+        if parsed is not None:
+            return parsed
+    return None
+
+
+def split_advanced_filter_values(value: Any) -> list[str]:
+    return [
+        item.strip()
+        for item in re.split(r"[,，、\n]+", str(value or ""))
+        if item.strip()
+    ]
+
+
+def run_database_export_job(job_id: str, payload: dict[str, Any], acl: dict[str, str], manager: SampleLibraryManager, export_jobs: dict[str, dict[str, Any]], export_jobs_lock: threading.Lock) -> None:
+    def update(**updates: Any) -> None:
+        with export_jobs_lock:
+            if job_id in export_jobs:
+                export_jobs[job_id].update({**updates, "updated_at": utc_now_iso()})
+
+    try:
+        update(status="running", progress=10, message="正在按筛选条件读取样本")
+        records = query_visible_sample_export_rows(manager, payload, acl)
+        update(progress=55, message=f"正在生成 {len(records)} 条样本的 CSV")
+        export_dir = Path(tempfile.gettempdir()) / "sample_database_exports"
+        export_dir.mkdir(parents=True, exist_ok=True)
+        filename = f"samples_export_{job_id}.zip"
+        zip_path = export_dir / filename
+        manifest = {
+            "job_id": job_id,
+            "created_at": utc_now_iso(),
+            "scope": normalized_scope_for_acl(payload.get("scope") or "main", acl),
+            "total": len(records),
+            "filters": normalize_sample_filters(payload.get("filters")),
+            "sort": normalize_sample_sort(payload.get("sort")),
+        }
+        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("samples.csv", samples_export_csv(records))
+            archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+        update(status="completed", progress=100, message="导出完成", filename=filename, path=str(zip_path), download_url=f"/api/database/exports/{job_id}/download")
+    except Exception as exc:
+        update(status="failed", progress=100, message="导出失败", error=str(exc))
+
+
+def query_visible_sample_export_rows(manager: SampleLibraryManager, payload: dict[str, Any], acl: dict[str, str]) -> list[dict[str, Any]]:
+    rows = query_visible_sample_projection_sql(
+        manager,
+        payload,
+        acl,
+        select_sql="""
+            sample_key,
+            sample_name,
+            genome_id,
+            mlst_st,
+            serotype_result,
+            sample_source,
+            collection_date,
+            metadata_status_cache AS metadata_completion_status,
+            CASE WHEN analysis_status_cache != '' THEN analysis_status_cache ELSE 'pending' END AS analysis_status,
+            owner,
+            owner_group,
+            updated_at,
+            final_fasta_path
+        """,
+    )
+    if rows is not None:
+        return rows
+    records = query_visible_sample_records(manager, payload, acl)
+    export_rows: list[dict[str, Any]] = []
+    for record in records:
+        row = {field: record.get(field) or "" for field in SAMPLE_EXPORT_FIELDS}
+        row["analysis_status"] = metadata_value(record, "analysis_status") or record.get("analysis_status_cache") or "pending"
+        row["metadata_completion_status"] = record.get("metadata_completion_status") or record.get("metadata_status_cache") or ""
+        export_rows.append(row)
+    return export_rows
+
+
+SAMPLE_EXPORT_FIELDS = ["sample_key", "sample_name", "genome_id", "mlst_st", "serotype_result", "sample_source", "collection_date", "metadata_completion_status", "analysis_status", "owner", "owner_group", "updated_at", "final_fasta_path"]
+
+
+def samples_export_csv(records: list[dict[str, Any]]) -> str:
+    output = io.StringIO()
+    writer = csv.DictWriter(output, fieldnames=SAMPLE_EXPORT_FIELDS)
+    writer.writeheader()
+    for record in records:
+        row = {field: record.get(field) or "" for field in SAMPLE_EXPORT_FIELDS}
+        writer.writerow(row)
+    return output.getvalue()
+
+
+def serialize_export_job(job: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "job_id": job.get("job_id") or "",
+        "status": job.get("status") or "",
+        "progress": job.get("progress") or 0,
+        "message": job.get("message") or "",
+        "created_at": job.get("created_at") or "",
+        "updated_at": job.get("updated_at") or "",
+        "download_url": job.get("download_url") or "",
+        "error": job.get("error") or "",
+        "filename": job.get("filename") or "",
+    }
 
 
 app = create_app()

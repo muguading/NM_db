@@ -12759,6 +12759,33 @@ button:active {
   color: var(--accent-strong);
 }
 
+.database-selection-scope-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-bottom: 1px solid rgba(62, 84, 111, 0.12);
+  background: rgba(246, 249, 253, 0.96);
+  color: var(--ink-soft);
+  font-size: 0.86rem;
+  font-weight: 800;
+}
+
+.database-selection-scope-banner strong {
+  color: var(--ink);
+  font-size: 0.92rem;
+}
+
+.database-selection-scope-banner span {
+  color: var(--muted);
+}
+
+.database-selection-scope-banner.is-all-matching {
+  background: rgba(231, 239, 250, 0.96);
+}
+
 .database-task-center-card {
   display: grid;
   grid-template-columns: minmax(180px, 1fr) minmax(180px, 280px) auto;
@@ -13055,6 +13082,7 @@ button:active {
 }
 
 .database-table-frame {
+  position: relative;
   max-height: min(76vh, 980px);
   overflow: auto;
   scrollbar-width: thin;
@@ -13124,6 +13152,74 @@ button:active {
 
 .database-table tbody tr:hover td {
   background: rgba(236, 242, 249, 0.96);
+}
+
+.database-table-shell.is-loading .database-table-frame {
+  cursor: progress;
+}
+
+.database-table-loading-overlay {
+  position: sticky;
+  right: 14px;
+  bottom: 14px;
+  z-index: 6;
+  display: flex;
+  justify-content: flex-end;
+  pointer-events: none;
+}
+
+.database-table-loading-overlay > div {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  grid-template-areas:
+    "dot title"
+    "dot copy";
+  gap: 2px 9px;
+  max-width: 320px;
+  padding: 9px 12px;
+  border: 1px solid rgba(62, 84, 111, 0.16);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14);
+}
+
+.database-table-loading-overlay span {
+  grid-area: dot;
+  align-self: center;
+  width: 12px;
+  height: 12px;
+  border: 2px solid rgba(53, 92, 148, 0.25);
+  border-top-color: rgba(53, 92, 148, 0.92);
+  border-radius: 999px;
+  animation: database-table-spin 0.8s linear infinite;
+}
+
+.database-table-loading-overlay strong {
+  grid-area: title;
+  color: var(--ink);
+  font-size: 0.82rem;
+}
+
+.database-table-loading-overlay em {
+  grid-area: copy;
+  color: var(--muted);
+  font-size: 0.74rem;
+  font-style: normal;
+  font-weight: 700;
+}
+
+.database-virtual-spacer td,
+.database-table tbody tr.database-virtual-spacer:nth-child(even) td,
+.database-table tbody tr.database-virtual-spacer:hover td {
+  position: static;
+  background: transparent;
+  box-shadow: none;
+}
+
+@keyframes database-table-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .database-cell-primary strong {
@@ -13872,6 +13968,27 @@ button:active {
   font-size: 0.8rem;
   line-height: 1.35;
   overflow-wrap: anywhere;
+}
+
+.database-quality-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.database-quality-metrics b {
+  display: inline-flex;
+  align-items: center;
+  min-height: 20px;
+  padding: 0 6px;
+  border: 1px solid rgba(103, 126, 156, 0.18);
+  border-radius: 5px;
+  color: #36516f;
+  background: #f5f8fb;
+  font-size: 0.72rem;
+  font-weight: 900;
+  line-height: 1;
+  white-space: nowrap;
 }
 
 .database-metadata-status {
@@ -15085,9 +15202,105 @@ button:active {
   line-height: 1.5;
 }
 
-.database-tree-confirm-panel {
-  width: min(560px, calc(100vw - 32px));
-  border-radius: 16px;
+.database-tree-annotation-panel {
+  display: grid;
+  grid-template-columns: minmax(210px, 0.34fr) minmax(0, 1fr);
+  gap: 14px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(179, 194, 215, 0.38);
+}
+
+.database-tree-annotation-panel strong,
+.database-tree-annotation-panel span {
+  display: block;
+}
+
+.database-tree-annotation-panel strong {
+  color: var(--ink);
+  font-size: 0.9rem;
+}
+
+.database-tree-annotation-panel > div > span {
+  margin-top: 5px;
+  color: var(--muted);
+  font-size: 0.76rem;
+  line-height: 1.5;
+}
+
+.database-tree-annotation-picker {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.database-tree-annotation-picker select {
+  width: 100%;
+  min-height: 38px;
+  padding: 0 10px;
+  border: 1px solid rgba(179, 194, 215, 0.72);
+  border-radius: 6px;
+  color: var(--ink);
+  background: #fff;
+  font: inherit;
+  font-weight: 750;
+}
+
+.database-tree-annotation-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-height: 30px;
+}
+
+.database-tree-annotation-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 30px;
+  padding: 0 9px;
+  border: 1px solid rgba(179, 194, 215, 0.68);
+  border-radius: 6px;
+  color: #26384f;
+  background: rgba(248, 250, 252, 0.96);
+  font-size: 0.78rem;
+  font-weight: 900;
+}
+
+.database-tree-annotation-chip button {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  color: #64748b;
+  background: transparent;
+  font: inherit;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.database-tree-annotation-chip button:hover {
+  color: #b42318;
+  background: #fee4e2;
+}
+
+.database-tree-annotation-empty {
+  align-self: center;
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-weight: 850;
+}
+
+.browser-panel.database-tree-confirm-panel {
+  width: min(760px, calc(100vw - 32px));
+  height: auto;
+  max-height: calc(100dvh - 48px);
+  padding: 0;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 0;
+  border-radius: 12px;
 }
 
 #database-tree-confirm-modal {
@@ -15096,8 +15309,12 @@ button:active {
 
 .database-tree-confirm-body {
   display: grid;
+  grid-template-rows: minmax(0, 1fr) auto auto;
   gap: 14px;
   padding: 18px 20px 20px;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: thin;
 }
 
 .database-tree-confirm-summary dl {
@@ -15115,8 +15332,9 @@ button:active {
   background: rgba(247, 250, 253, 0.92);
 }
 
-.database-tree-confirm-summary div:nth-child(6),
-.database-tree-confirm-summary div:nth-child(7) {
+.database-tree-confirm-summary div:nth-child(7),
+.database-tree-confirm-summary div:nth-child(8),
+.database-tree-confirm-summary div:nth-child(9) {
   grid-column: 1 / -1;
 }
 
@@ -15155,6 +15373,58 @@ button:active {
   color: var(--ink-soft);
   font-size: 0.76rem;
   line-height: 1.5;
+}
+
+.database-tree-confirm-body > .modal-form-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  margin: 0 -20px -20px;
+  padding: 12px 20px;
+  border-top: 1px solid rgba(179, 194, 215, 0.42);
+  background: rgba(252, 253, 252, 0.98);
+  box-shadow: 0 -12px 24px rgba(20, 37, 34, 0.06);
+}
+
+@media (max-width: 700px) {
+  .browser-panel.database-tree-confirm-panel {
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: calc(100vw - 16px);
+    height: auto;
+    max-height: calc(100dvh - 32px);
+    padding: 0;
+    border-radius: 12px;
+  }
+
+  .database-tree-confirm-body {
+    padding: 14px 14px 16px;
+  }
+
+  .database-tree-confirm-summary dl {
+    grid-template-columns: 1fr;
+  }
+
+  .database-tree-confirm-summary div:nth-child(7),
+  .database-tree-confirm-summary div:nth-child(8),
+  .database-tree-confirm-summary div:nth-child(9) {
+    grid-column: auto;
+  }
+
+  .database-tree-confirm-body > .modal-form-actions {
+    margin: 0 -14px -16px;
+    padding: 10px 14px;
+  }
+
+  .database-tree-confirm-body > .modal-form-actions .ghost-button,
+  .database-tree-confirm-body > .modal-form-actions .primary-button {
+    flex: 1 1 160px;
+  }
+
+  .database-tree-annotation-panel {
+    grid-template-columns: 1fr;
+  }
 }
 
 .database-tree-parameter-grid label {
@@ -15262,6 +15532,11 @@ button:active {
   background: linear-gradient(135deg, rgba(255, 243, 241, 0.96), rgba(255, 255, 255, 0.9));
 }
 
+.database-tree-job-card.is-cancelled {
+  border-color: rgba(132, 126, 112, 0.24);
+  background: linear-gradient(135deg, rgba(247, 246, 242, 0.96), rgba(255, 255, 255, 0.9));
+}
+
 .database-tree-job-card.is-completed {
   border-color: rgba(59, 115, 100, 0.22);
   background: linear-gradient(135deg, rgba(242, 249, 246, 0.96), rgba(255, 255, 255, 0.9));
@@ -15334,6 +15609,10 @@ button:active {
 
 .database-tree-job-card.is-failed .database-tree-job-progress em {
   background: #8f332f;
+}
+
+.database-tree-job-card.is-cancelled .database-tree-job-progress em {
+  background: #847e70;
 }
 
 .database-tree-job-card code {
@@ -15473,10 +15752,22 @@ button:active {
   border-color: #17233a;
 }
 
+.database-tree-history-actions a.is-loading {
+  color: #ffffff;
+  background: #405d84;
+  border-color: #405d84;
+  cursor: progress;
+}
+
 .database-tree-history-actions button.danger {
   color: #a43a3a;
   border-color: rgba(209, 112, 112, 0.44);
   background: #fff7f7;
+}
+
+.database-tree-history-actions button:disabled {
+  cursor: progress;
+  opacity: 0.72;
 }
 
 .database-tree-history-empty {
@@ -23921,10 +24212,181 @@ pre {
 }
 
 .database-toolbar {
-  grid-template-columns: minmax(280px, 1.4fr) minmax(180px, 220px) auto auto;
+  grid-template-columns: minmax(240px, 1fr) minmax(160px, 190px) minmax(420px, 1.5fr) auto auto;
   border-radius: 8px;
   background: #f8fafc;
   border: 1px solid rgba(15, 23, 42, 0.08);
+}
+
+.database-structured-filters {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(82px, 1fr));
+  gap: 8px;
+  min-width: 0;
+}
+
+.database-structured-field input,
+.database-quality-field input {
+  min-height: 40px;
+}
+
+.database-advanced-filter-builder {
+  margin-top: -4px;
+}
+
+.database-advanced-filter-panel {
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  border-radius: 8px;
+  background: #ffffff;
+  overflow: hidden;
+}
+
+.database-advanced-filter-panel > summary {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  min-height: 42px;
+  padding: 0 12px;
+  list-style: none;
+  cursor: pointer;
+  background: #f8fafc;
+}
+
+.database-advanced-filter-panel > summary::-webkit-details-marker {
+  display: none;
+}
+
+.database-advanced-filter-panel > summary span {
+  color: #334155;
+  font-size: 0.84rem;
+  font-weight: 900;
+}
+
+.database-advanced-filter-panel > summary strong {
+  color: #64748b;
+  font-size: 0.82rem;
+  font-weight: 800;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.database-advanced-filter-panel > summary b {
+  color: #64748b;
+  font-size: 0.8rem;
+}
+
+.database-advanced-filter-body {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border-top: 1px solid rgba(15, 23, 42, 0.08);
+}
+
+.database-advanced-filter-controls,
+.database-advanced-filter-row {
+  display: grid;
+  grid-template-columns: minmax(180px, 260px) auto;
+  gap: 8px;
+  align-items: end;
+}
+
+.database-advanced-filter-controls label {
+  display: grid;
+  gap: 5px;
+}
+
+.database-advanced-filter-controls span {
+  color: #526176;
+  font-size: 0.74rem;
+  font-weight: 850;
+}
+
+.database-advanced-filter-controls select,
+.database-advanced-filter-row select,
+.database-advanced-filter-row input {
+  width: 100%;
+  min-height: 36px;
+  border: 1px solid #cfd9e7;
+  border-radius: 7px;
+  background: #ffffff;
+  color: #17233a;
+  font: inherit;
+  font-size: 0.84rem;
+  font-weight: 750;
+}
+
+.database-advanced-filter-controls select,
+.database-advanced-filter-row select {
+  padding: 0 30px 0 10px;
+}
+
+.database-advanced-filter-row input {
+  padding: 0 10px;
+}
+
+.database-advanced-filter-value-cell {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.database-advanced-filter-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+
+.database-advanced-filter-suggestions button {
+  min-height: 24px;
+  max-width: 160px;
+  padding: 0 8px;
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  border-radius: 999px;
+  background: #ffffff;
+  color: #526176;
+  font-size: 0.72rem;
+  font-weight: 800;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.database-advanced-filter-suggestions button:hover {
+  border-color: rgba(31, 66, 103, 0.24);
+  background: #eaf2ff;
+  color: #1f4267;
+}
+
+.database-advanced-filter-rows {
+  display: grid;
+  gap: 8px;
+}
+
+.database-advanced-filter-row {
+  grid-template-columns: minmax(180px, 1.1fr) minmax(130px, 0.72fr) minmax(180px, 1fr) auto;
+  align-items: center;
+  padding: 8px;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  border-radius: 8px;
+  background: #f8fafc;
+}
+
+.database-advanced-filter-empty {
+  display: grid;
+  gap: 4px;
+  padding: 14px;
+  border: 1px dashed rgba(15, 23, 42, 0.14);
+  border-radius: 8px;
+  background: #fbfdff;
+  color: #64748b;
+}
+
+.database-advanced-filter-empty strong {
+  color: #334155;
 }
 
 .database-clear-filters-button {
@@ -24289,6 +24751,22 @@ pre {
   background: #eef5f4;
 }
 
+.database-table-frame {
+  position: relative;
+}
+
+.database-table tbody tr.database-virtual-spacer td,
+.database-table tbody tr.database-virtual-spacer:nth-child(even) td,
+.database-table tbody tr.database-virtual-spacer:hover td {
+  position: static;
+  background: transparent;
+  box-shadow: none;
+}
+
+.database-table-shell.is-loading .database-table tbody {
+  opacity: 0.72;
+}
+
 .database-cell-primary strong {
   font-size: 0.94rem;
 }
@@ -24526,6 +25004,8 @@ pre {
 }
 
 .app-window {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
   height: calc(100dvh - 20px);
   border-color: var(--clinical-line);
   border-radius: 14px;
@@ -24563,11 +25043,16 @@ pre {
 }
 
 .app-body {
-  height: calc(100% - 58px);
+  height: auto;
+  min-height: 0;
   grid-template-columns: 232px minmax(0, 1fr);
+  align-items: stretch;
 }
 
 .app-sidebar {
+  align-self: stretch;
+  height: 100%;
+  grid-template-rows: auto auto auto minmax(0, 1fr) auto;
   background: #eef3f8;
 }
 
@@ -25055,7 +25540,7 @@ textarea:focus-visible {
   margin-bottom: 10px;
 }
 
-/* Shell layout contract: the titlebar owns row 1; nav and results share one scroll plane. */
+/* Shell layout contract: the titlebar owns row 1; content owns scrolling. */
 @media (min-width: 981px) {
   .app-window {
     display: grid;
@@ -25072,29 +25557,109 @@ textarea:focus-visible {
 
   .app-body,
   .app-window.sidebar-collapsed .app-body {
+    align-items: stretch;
     height: auto;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .app-body {
+    grid-template-columns: 260px minmax(0, 1fr);
+  }
+
+  .app-sidebar {
+    display: flex;
+    flex-direction: column;
+    position: relative;
+    z-index: 10;
+    align-self: stretch;
+    height: 100%;
+    max-height: none;
+    min-height: 100%;
+    padding: 16px;
+    overflow: hidden;
+  }
+
+  .app-sidebar .app-nav {
+    flex: 1 1 auto;
+    width: 100%;
+    gap: 7px;
+    padding: 7px;
+  }
+
+  .app-sidebar .app-sidebar-note {
+    flex: 0 0 auto;
+    width: 100%;
+    margin-top: auto;
+    padding: 8px;
+    border-radius: 10px;
+  }
+
+  .app-sidebar .app-nav-button {
+    grid-template-columns: 36px minmax(0, 1fr);
+    gap: 9px;
+    height: 52px;
+    min-height: 52px;
+    max-height: 52px;
+    padding: 8px 10px;
+  }
+
+  .app-sidebar .app-nav-icon {
+    width: 34px;
+    height: 34px;
+  }
+
+  .app-sidebar .app-nav-button strong {
+    font-size: 0.9rem;
+  }
+
+  .app-sidebar .app-nav-button small {
+    font-size: 0.72rem;
+  }
+
+  .account-session-panel .account-actions-row {
+    width: 100%;
+  }
+
+  .account-session-panel .account-logout-button {
+    width: 100%;
+    min-height: 44px;
+    border-radius: 9px;
+    font-size: 0.94rem;
+  }
+
+  .app-window.sidebar-collapsed .app-sidebar .app-sidebar-note {
+    display: grid;
+    width: 100%;
+    padding: 6px;
+    border-radius: 12px;
+  }
+
+  .app-window.sidebar-collapsed .account-session-panel .account-actions-row {
+    display: grid;
+  }
+
+  .app-window.sidebar-collapsed .account-session-panel .account-logout-button {
+    display: grid;
+    place-items: center;
+    width: 100%;
+    min-width: 0;
+    min-height: 52px;
+    padding: 0;
+    border-radius: 10px;
+    font-size: 0.82rem;
+    line-height: 1;
+  }
+
+  .app-content {
+    align-self: stretch;
+    height: 100%;
+    max-height: none;
     min-height: 0;
     overflow-x: hidden;
     overflow-y: auto;
     scrollbar-gutter: stable;
-  }
-
-  .app-sidebar {
-    position: relative;
-    z-index: 10;
-    align-self: start;
-    height: auto;
-    max-height: none;
-    min-height: 0;
-    overflow: visible;
-  }
-
-  .app-content {
-    align-self: start;
-    height: auto;
-    max-height: none;
-    min-height: 0;
-    overflow: visible;
+    -webkit-overflow-scrolling: touch;
   }
 }
 

@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Grapetree 最大似然树</title>
+    <title>最大似然树预览</title>
     <style>
       :root {
         --bg: #f3f6fa;
@@ -89,13 +89,18 @@
         background: var(--accent);
         border-color: var(--accent);
       }
+      .tree-actions button.is-active {
+        color: #fff;
+        background: #405d84;
+        border-color: #405d84;
+      }
       .tree-actions a.return-link {
         color: #405d84;
         background: #f3f7fc;
       }
       .tree-workbench {
         display: grid;
-        grid-template-columns: minmax(0, 1fr) 260px;
+        grid-template-columns: minmax(0, 1fr) minmax(300px, 320px);
         gap: 14px;
         height: calc(100vh - 105px);
         min-height: 0;
@@ -122,6 +127,10 @@
         font-size: 12px;
         font-weight: 700;
       }
+      .circular-label {
+        font-size: 10.5px;
+        font-weight: 800;
+      }
       .leaf-guide {
         stroke: #c6d0dd;
         stroke-width: 1.4;
@@ -130,11 +139,10 @@
       .leaf-annotation {
         stroke: #ffffff;
         stroke-width: 1;
-        shape-rendering: crispEdges;
       }
       .annotation-head {
         fill: var(--muted);
-        font-size: 10px;
+        font-size: 9.5px;
         font-weight: 850;
       }
       .axis-label {
@@ -155,6 +163,104 @@
       .tree-side-head span {
         color: var(--muted);
         font-size: 0.84rem;
+      }
+      .annotation-panel {
+        margin-top: 12px;
+      }
+      .annotation-panel summary {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        min-height: 34px;
+        padding: 0 10px;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        color: var(--ink);
+        background: #f8fafc;
+        font-size: 0.84rem;
+        font-weight: 850;
+        cursor: pointer;
+        list-style: none;
+      }
+      .annotation-panel summary::-webkit-details-marker { display: none; }
+      .annotation-panel summary::after {
+        content: "展开";
+        color: var(--muted);
+        font-size: 0.76rem;
+        font-weight: 850;
+      }
+      .annotation-panel[open] summary::after { content: "收起"; }
+      .annotation-controls {
+        display: grid;
+        gap: 8px;
+        margin-top: 12px;
+      }
+      .annotation-panel:not([open]) .annotation-controls { display: none; }
+      .annotation-controls select {
+        width: 100%;
+        min-height: 34px;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        color: var(--ink);
+        background: #fff;
+        font: inherit;
+        font-size: 0.84rem;
+      }
+      .annotation-controls input {
+        width: 100%;
+        min-height: 34px;
+        padding: 0 10px;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        color: var(--ink);
+        background: #fff;
+        font: inherit;
+        font-size: 0.84rem;
+      }
+      .annotation-chip-list {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      .annotation-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        max-width: 100%;
+        min-height: 28px;
+        padding: 0 8px;
+        border: 1px solid #dbe4ef;
+        border-radius: 6px;
+        color: #26384f;
+        background: #f8fafc;
+        font-size: 0.78rem;
+        font-weight: 850;
+      }
+      .annotation-chip button {
+        width: 18px;
+        height: 18px;
+        padding: 0;
+        border: 0;
+        border-radius: 50%;
+        color: #64748b;
+        background: transparent;
+        font: inherit;
+        line-height: 1;
+        cursor: pointer;
+      }
+      .annotation-chip button:hover { color: #b42318; background: #fee4e2; }
+      .annotation-chip b {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 16px;
+        height: 16px;
+        border-radius: 4px;
+        color: #fff;
+        background: var(--accent);
+        font-size: 0.68rem;
+        line-height: 1;
       }
       .typing-summary {
         display: grid;
@@ -202,6 +308,91 @@
         color: var(--muted);
         font-size: 0.76rem;
       }
+      .annotation-style-panel {
+        display: grid;
+        gap: 10px;
+        padding-top: 10px;
+        border-top: 1px solid #e2e8f0;
+      }
+      .annotation-style-title {
+        color: var(--ink);
+        font-size: 0.78rem;
+        font-weight: 900;
+      }
+      .annotation-style-row {
+        display: grid;
+        gap: 6px;
+      }
+      .annotation-style-row label,
+      .annotation-style-line {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        color: #41546f;
+        font-size: 0.76rem;
+        font-weight: 850;
+      }
+      .annotation-style-row input[type="range"] {
+        min-height: 24px;
+        padding: 0;
+      }
+      .annotation-style-row select {
+        width: auto;
+        min-width: 112px;
+        min-height: 30px;
+        font-size: 0.78rem;
+      }
+      .annotation-size-value {
+        min-width: 42px;
+        color: var(--ink);
+        text-align: right;
+      }
+      .annotation-palette-grid {
+        display: grid;
+        grid-template-columns: repeat(5, minmax(42px, 1fr));
+        gap: 6px;
+      }
+      .annotation-color-cell {
+        display: grid;
+        gap: 4px;
+        justify-items: center;
+      }
+      .annotation-palette-grid .annotation-color-cell {
+        display: grid;
+      }
+      .annotation-color-cell span {
+        color: var(--muted);
+        font-size: 0.66rem;
+        font-weight: 850;
+      }
+      .annotation-color-cell input[type="color"],
+      .annotation-empty-color input[type="color"] {
+        width: 32px;
+        height: 28px;
+        min-height: 28px;
+        padding: 2px;
+        border-radius: 6px;
+        cursor: pointer;
+      }
+      .annotation-style-reset {
+        min-height: 24px;
+        padding: 0 8px;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        color: #405d84;
+        background: #fff;
+        font: inherit;
+        font-size: 0.72rem;
+        font-weight: 850;
+        cursor: pointer;
+      }
+      .annotation-empty-color {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
       .empty {
         padding: 24px;
         color: var(--muted);
@@ -217,7 +408,7 @@
     <main class="tree-shell">
       <header class="tree-topbar">
         <div class="tree-title">
-          <span>Grapetree · Maximum Likelihood</span>
+          <span>Phylogenetic Tree · Maximum Likelihood</span>
           <h1>{{ result.label or (result.mode == "locus" and "Locus 最大似然树" or "全基因组最大似然树") }}</h1>
           <span>{{ result.sample_count }} samples{% if result.locus %} · locus: {{ result.locus }}{% endif %}</span>
           <div class="tree-params" aria-label="建树参数">
@@ -230,6 +421,7 @@
         </div>
         <div class="tree-actions">
           <a class="return-link" href="{{ return_url }}">返回数据库</a>
+          <button id="toggle-tree-layout" type="button">圆形树</button>
           <button id="export-tree-svg" type="button">导出 SVG</button>
           <button id="export-tree-png" type="button">导出 PNG</button>
           <a class="primary" href="{{ newick_url }}">下载 Newick</a>
@@ -243,7 +435,47 @@
         <aside class="tree-card tree-side">
           <div class="tree-side-head">
             <strong>图例</strong>
-            <span>树右侧色块依次为 ST、血清型、来源</span>
+            <span id="annotation-summary">树右侧色块显示当前选择的注释字段</span>
+            <details id="annotation-panel" class="annotation-panel" open>
+              <summary>注释字段设置</summary>
+              <div class="annotation-controls" aria-label="注释字段设置">
+                <input id="annotation-field-search" type="search" placeholder="搜索字段或基因">
+                <select id="annotation-field-picker">
+                  <option value="">追加注释字段...</option>
+                </select>
+                <div id="annotation-chip-list" class="annotation-chip-list"></div>
+                <div class="annotation-style-panel" aria-label="色块样式设置">
+                  <div class="annotation-style-title">色块样式</div>
+                  <div class="annotation-style-row">
+                    <label for="annotation-marker-size">
+                      <span>大小</span>
+                      <output id="annotation-marker-size-value" class="annotation-size-value"></output>
+                    </label>
+                    <input id="annotation-marker-size" type="range" min="10" max="28" step="1">
+                  </div>
+                  <div class="annotation-style-line">
+                    <label for="annotation-marker-shape">形状</label>
+                    <select id="annotation-marker-shape">
+                      <option value="square">方形</option>
+                      <option value="rounded">圆角</option>
+                      <option value="circle">圆形</option>
+                      <option value="diamond">菱形</option>
+                    </select>
+                  </div>
+                  <div class="annotation-style-row">
+                    <div class="annotation-style-line">
+                      <span>颜色</span>
+                      <button id="annotation-style-reset" type="button" class="annotation-style-reset">重置</button>
+                    </div>
+                    <div id="annotation-palette-grid" class="annotation-palette-grid"></div>
+                  </div>
+                  <label class="annotation-empty-color" for="annotation-empty-color">
+                    <span>未填写</span>
+                    <input id="annotation-empty-color" type="color">
+                  </label>
+                </div>
+              </div>
+            </details>
           </div>
           <div id="typing-summary" class="typing-summary"></div>
         </aside>
@@ -253,16 +485,28 @@
       const NEWICK = {{ newick_json | safe }};
       const METADATA = {{ metadata_json | safe }};
       const EXPORT_BASENAME = {{ (result.label or result.tree_id or "grapetree_ml_tree") | tojson }};
-      const ANNOTATION_COLUMNS = [
-        { key: "mlst_st", label: "ST" },
-        { key: "serotype", label: "血清型" },
-        { key: "source", label: "来源" },
-      ];
-      const COLOR_PALETTE = [
+      const ANNOTATION_VALUES_URL = {{ annotation_values_url | tojson }};
+      const DEFAULT_ANNOTATION_COLUMNS = {{ annotation_fields_json | safe }};
+      const ANNOTATION_CATALOG = {{ annotation_catalog_json | safe }};
+      const ANNOTATION_STORAGE_KEY = `tree-annotations:${EXPORT_BASENAME}`;
+      const ANNOTATION_PANEL_STORAGE_KEY = `tree-annotation-panel:${EXPORT_BASENAME}`;
+      const ANNOTATION_STYLE_STORAGE_KEY = `tree-annotation-style:${EXPORT_BASENAME}`;
+      const TREE_LAYOUT_STORAGE_KEY = `tree-layout:${EXPORT_BASENAME}`;
+      const DEFAULT_COLOR_PALETTE = [
         "#0072B2", "#E69F00", "#009E73", "#CC79A7", "#56B4E9",
         "#D55E00", "#6F4E7C", "#8A9A5B", "#5D6D7E", "#B08D57",
       ];
-      const EMPTY_COLOR = "#edf1f5";
+      const DEFAULT_ANNOTATION_STYLE = {
+        size: 18,
+        shape: "square",
+        emptyColor: "#edf1f5",
+        palette: DEFAULT_COLOR_PALETTE,
+      };
+      let annotationColumns = normalizeAnnotationColumns(loadAnnotationColumns());
+      let annotationStyle = loadAnnotationStyle();
+      let treeLayoutMode = loadTreeLayoutMode();
+      const loadedAnnotationFields = new Set(Object.keys(METADATA?.[0] || {}));
+      let annotationValueRequest = Promise.resolve();
 
       function parseNewick(text) {
         const source = String(text || "").trim();
@@ -330,10 +574,10 @@
         }
         const canvas = svg.closest(".tree-canvas-wrap");
         const availableWidth = Math.max(760, canvas?.clientWidth || 760);
-        const availableHeight = Math.max(520, window.innerHeight - 128);
-        const rowHeight = Math.min(34, Math.max(22, Math.floor((availableHeight - 80) / Math.max(leaves.length, 1))));
-        const rectangularHeight = Math.max(220, leaves.length * rowHeight + 70);
-        const shouldUseCircular = rectangularHeight > availableHeight || leaves.length > 36;
+        const availableHeight = Math.max(520, canvas?.clientHeight || window.innerHeight - 128);
+        const minRowHeight = Math.max(22, annotationStyle.size + 6);
+        const rowHeight = Math.max(minRowHeight, Math.min(38, Math.floor((availableHeight - 80) / Math.max(leaves.length, 1))));
+        const shouldUseCircular = treeLayoutMode === "circular";
         if (shouldUseCircular) {
           renderCircularTree(root, leaves, { maxValue, maxDepth, useDistance, metaByTreeId, colorMaps, svg, availableWidth, availableHeight });
           return;
@@ -343,27 +587,29 @@
 
       function renderRectangularTree(root, leaves, context) {
         const { maxValue, maxDepth, useDistance, metaByTreeId, colorMaps, svg, availableWidth, rowHeight } = context;
-        leaves.forEach((node, index) => { node.y = index * rowHeight + 34; });
+        const headerHeight = annotationColumns.length ? 54 : 44;
+        leaves.forEach((node, index) => { node.y = index * rowHeight + headerHeight; });
         refreshInternalY(root);
-        const longestLabelWidth = Math.max(...leaves.map((node) => String(node.name || "").length * 7.2), 160);
+        const longestLabelWidth = Math.max(...leaves.map((node) => String(node.name || "").length * 6.2), 140);
         const labelWidth = Math.max(260, longestLabelWidth + 110);
-        const width = Math.max(availableWidth, 560 + labelWidth);
-        const height = Math.max(220, leaves.length * rowHeight + 70);
+        const square = annotationStyle.size;
+        const columnGap = Math.max(4, Math.round(square * 0.28));
+        const annotationWidth = Math.max(0, annotationColumns.length * (square + columnGap));
+        const width = Math.max(availableWidth, 560 + labelWidth + annotationWidth);
+        const height = Math.max(220, leaves.length * rowHeight + headerHeight + 50);
         const left = 32;
         const top = 24;
         const treeWidth = Math.max(280, width - labelWidth - left - 48);
         const labelColumnX = left + treeWidth + 18;
         const matrixX = Math.ceil(labelColumnX + longestLabelWidth + 18);
-        const matrixTop = top + 6;
-        const square = 18;
-        const columnGap = 5;
+        const matrixLabelY = top + leaves[0].y - square / 2 - 6;
         function x(node) {
           return left + branchRatio(node, { maxValue, maxDepth, useDistance }) * treeWidth;
         }
         const parts = [`<svg id="tree-svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="最大似然树">`];
-        ANNOTATION_COLUMNS.forEach((column, index) => {
+        annotationColumns.forEach((column, index) => {
           const xPos = matrixX + index * (square + columnGap);
-          parts.push(`<text class="annotation-head" x="${xPos + square / 2}" y="${matrixTop}" text-anchor="middle">${escapeHtml(column.label)}</text>`);
+          parts.push(annotationHeadSvg(column.label, index + 1, xPos + square / 2, matrixLabelY));
         });
         function draw(node) {
           node.children.forEach((child) => {
@@ -376,11 +622,11 @@
             parts.push(`<circle class="leaf-dot" cx="${x(node)}" cy="${node.y + top}" r="5"></circle>`);
             parts.push(`<line class="leaf-guide" x1="${x(node) + 7}" y1="${y}" x2="${labelColumnX - 10}" y2="${y}"></line>`);
             parts.push(`<text class="leaf-label" x="${labelColumnX}" y="${y + 4}">${escapeHtml(node.name)}</text>`);
-            ANNOTATION_COLUMNS.forEach((column, index) => {
+            annotationColumns.forEach((column, index) => {
               const value = annotationValue(meta, column.key);
               const color = colorFor(column.key, value, colorMaps);
               const xPos = matrixX + index * (square + columnGap);
-              parts.push(`<rect class="leaf-annotation" x="${xPos}" y="${y - square / 2}" width="${square}" height="${square}" fill="${color}"></rect>`);
+              parts.push(annotationMarkerSvg(xPos, y - square / 2, square, color));
             });
           }
         }
@@ -390,63 +636,131 @@
         svg.outerHTML = parts.join("");
       }
 
+      function annotationHeadSvg(label, number, x, y) {
+        const fullLabel = String(label || "");
+        return `<text class="annotation-head" x="${x}" y="${y}" text-anchor="middle"><title>${escapeHtml(`${number}. ${fullLabel}`)}</title>${escapeHtml(number)}</text>`;
+      }
+
+      function annotationMarkerSvg(x, y, size, color) {
+        const safeColor = escapeAttr(color || annotationStyle.emptyColor);
+        const half = size / 2;
+        if (annotationStyle.shape === "circle") {
+          return `<circle class="leaf-annotation" cx="${x + half}" cy="${y + half}" r="${half}" fill="${safeColor}"></circle>`;
+        }
+        if (annotationStyle.shape === "diamond") {
+          const cx = x + half;
+          const cy = y + half;
+          return `<path class="leaf-annotation" d="M${cx},${y} L${x + size},${cy} L${cx},${y + size} L${x},${cy} Z" fill="${safeColor}"></path>`;
+        }
+        const radius = annotationStyle.shape === "rounded" ? Math.max(2, Math.round(size * 0.22)) : 0;
+        return `<rect class="leaf-annotation" x="${x}" y="${y}" width="${size}" height="${size}" rx="${radius}" ry="${radius}" fill="${safeColor}"></rect>`;
+      }
+
       function renderCircularTree(root, leaves, context) {
         const { maxValue, maxDepth, useDistance, metaByTreeId, colorMaps, svg, availableWidth, availableHeight } = context;
         const longestLabelWidth = Math.max(...leaves.map((node) => String(node.name || "").length * 7.2), 160);
-        const width = Math.max(availableWidth, longestLabelWidth * 2 + 620);
-        const height = Math.max(availableHeight, 680);
-        const centerX = width / 2;
-        const centerY = height / 2;
-        const radius = Math.max(150, Math.min(width, height) / 2 - 150);
-        const square = 14;
-        const columnGap = 4;
+        const square = Math.max(8, Math.min(16, Math.round(annotationStyle.size * 0.75)));
+        const columnGap = Math.max(4, Math.round(square * 0.35));
+        const annotationBand = Math.max(0, annotationColumns.length * (square + columnGap));
+        const outerBand = longestLabelWidth + annotationBand + 70;
+        const layoutWidth = Math.max(availableWidth, longestLabelWidth * 2 + annotationBand * 2 + 660);
+        const layoutHeight = Math.max(availableHeight, longestLabelWidth * 2 + annotationBand * 2 + 620);
+        const centerX = layoutWidth / 2;
+        const centerY = layoutHeight / 2;
+        const radius = Math.max(210, Math.min(layoutWidth, layoutHeight) / 2 - outerBand);
         leaves.forEach((node, index) => {
           node.angle = -Math.PI / 2 + (index / Math.max(leaves.length, 1)) * Math.PI * 2;
         });
         function resolveAngles(node) {
           if (!node.children.length) return node.angle;
-          node.angle = node.children.reduce((sum, child) => sum + resolveAngles(child), 0) / node.children.length;
+          let xSum = 0;
+          let ySum = 0;
+          node.children.forEach((child) => {
+            const angle = resolveAngles(child);
+            xSum += Math.cos(angle);
+            ySum += Math.sin(angle);
+          });
+          node.angle = Math.atan2(ySum, xSum);
           return node.angle;
         }
         resolveAngles(root);
-        function point(node, extra = 0) {
-          const r = branchRatio(node, { maxValue, maxDepth, useDistance }) * radius + extra;
+        function pointAt(angle, r) {
           return {
-            x: centerX + Math.cos(node.angle) * r,
-            y: centerY + Math.sin(node.angle) * r,
+            x: centerX + Math.cos(angle) * r,
+            y: centerY + Math.sin(angle) * r,
           };
         }
-        const parts = [`<svg id="tree-svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="圆形最大似然树">`];
+        function nodeRadius(node) {
+          return branchRatio(node, { maxValue, maxDepth, useDistance }) * radius;
+        }
+        function point(node, extra = 0) {
+          return pointAt(node.angle, nodeRadius(node) + extra);
+        }
+        const parts = [`<svg id="tree-svg" width="${availableWidth}" height="${availableHeight}" viewBox="0 0 ${layoutWidth} ${layoutHeight}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="圆形最大似然树">`];
         function draw(node) {
           node.children.forEach((child) => {
-            const a = point(node);
-            const b = point(child);
-            parts.push(`<path class="branch" d="M${a.x},${a.y} L${b.x},${b.y}"></path>`);
+            parts.push(circularBranchPath(node, child));
             draw(child);
           });
           if (!node.children.length) {
             const meta = metaByTreeId.get(node.name) || {};
             const end = point(node);
-            const outward = point(node, 18);
             const rightSide = Math.cos(node.angle) >= 0;
-            const matrixX = rightSide ? outward.x + 6 : outward.x - (ANNOTATION_COLUMNS.length * (square + columnGap)) - 6;
-            const labelX = rightSide ? matrixX + ANNOTATION_COLUMNS.length * (square + columnGap) + 8 : matrixX - 8;
+            const guideEnd = point(node, annotationBand + 26);
+            const labelRadius = radius + annotationBand + 50;
+            const labelPoint = pointAt(node.angle, labelRadius);
+            const labelAngle = node.angle * 180 / Math.PI;
+            const textRotation = rightSide ? labelAngle : labelAngle + 180;
             const labelAnchor = rightSide ? "start" : "end";
+            const labelOffset = rightSide ? 6 : -6;
             parts.push(`<circle class="leaf-dot" cx="${end.x}" cy="${end.y}" r="4"></circle>`);
-            parts.push(`<line class="leaf-guide" x1="${end.x}" y1="${end.y}" x2="${outward.x}" y2="${outward.y}"></line>`);
-            ANNOTATION_COLUMNS.forEach((column, index) => {
+            parts.push(`<line class="leaf-guide" x1="${end.x}" y1="${end.y}" x2="${guideEnd.x}" y2="${guideEnd.y}"></line>`);
+            annotationColumns.forEach((column, index) => {
               const value = annotationValue(meta, column.key);
               const color = colorFor(column.key, value, colorMaps);
-              const xPos = matrixX + index * (square + columnGap);
-              parts.push(`<rect class="leaf-annotation" x="${xPos}" y="${outward.y - square / 2}" width="${square}" height="${square}" fill="${color}"></rect>`);
+              const markerRadius = radius + 12 + index * (square + columnGap);
+              const marker = pointAt(node.angle, markerRadius);
+              parts.push(annotationMarkerSvg(marker.x - square / 2, marker.y - square / 2, square, color));
             });
-            parts.push(`<text class="leaf-label" x="${labelX}" y="${outward.y + 4}" text-anchor="${labelAnchor}">${escapeHtml(node.name)}</text>`);
+            parts.push(`<text class="leaf-label circular-label" x="${labelPoint.x + labelOffset}" y="${labelPoint.y}" text-anchor="${labelAnchor}" dominant-baseline="middle" transform="rotate(${textRotation} ${labelPoint.x} ${labelPoint.y})">${escapeHtml(node.name)}</text>`);
           }
         }
+        function circularBranchPath(node, child) {
+          const parentRadius = nodeRadius(node);
+          const childRadius = nodeRadius(child);
+          const start = pointAt(node.angle, parentRadius);
+          const turn = pointAt(child.angle, parentRadius);
+          const end = pointAt(child.angle, childRadius);
+          if (parentRadius < 1) {
+            return `<path class="branch" d="M${start.x},${start.y} L${end.x},${end.y}"></path>`;
+          }
+          const delta = normalizeAngle(child.angle - node.angle);
+          const largeArc = Math.abs(delta) > Math.PI ? 1 : 0;
+          const sweep = delta >= 0 ? 1 : 0;
+          return `<path class="branch" d="M${start.x},${start.y} A${parentRadius},${parentRadius} 0 ${largeArc} ${sweep} ${turn.x},${turn.y} L${end.x},${end.y}"></path>`;
+        }
         draw(root);
-        parts.push(`<text class="axis-label" x="18" y="${height - 18}">${useDistance ? "circular balanced branch length scale" : "circular topology scale"}</text>`);
+        parts.push(`<text class="axis-label" x="18" y="${layoutHeight - 18}">${useDistance ? "circular balanced branch length scale" : "circular topology scale"}</text>`);
         parts.push("</svg>");
         svg.outerHTML = parts.join("");
+        centerCircularViewport();
+      }
+
+      function normalizeAngle(angle) {
+        let value = angle;
+        while (value <= -Math.PI) value += Math.PI * 2;
+        while (value > Math.PI) value -= Math.PI * 2;
+        return value;
+      }
+
+      function centerCircularViewport() {
+        window.requestAnimationFrame(() => {
+          const rendered = document.getElementById("tree-svg");
+          const canvas = rendered?.closest(".tree-canvas-wrap");
+          if (!rendered || !canvas) return;
+          canvas.scrollLeft = Math.max(0, (rendered.clientWidth - canvas.clientWidth) / 2);
+          canvas.scrollTop = Math.max(0, (rendered.clientHeight - canvas.clientHeight) / 2);
+        });
       }
 
       function branchRatio(node, scale) {
@@ -466,16 +780,17 @@
       function renderMetadata() {
         const target = document.getElementById("typing-summary");
         const colorMaps = buildColorMaps();
-        target.innerHTML = ANNOTATION_COLUMNS.map((column) => renderLegendGroup(column, colorMaps[column.key])).join("");
+        target.innerHTML = annotationColumns.map((column) => renderLegendGroup(column, colorMaps[column.key])).join("") || `<div class="empty">尚未选择注释字段。</div>`;
       }
 
       function annotationValue(item, key) {
         const value = String((item || {})[key] || "").trim();
+        if (!value && String(key || "").startsWith("gene:")) return "未检出";
         return value || "未填写";
       }
 
       function buildColorMaps() {
-        return Object.fromEntries(ANNOTATION_COLUMNS.map((column) => {
+        return Object.fromEntries(annotationColumns.map((column) => {
           const counts = new Map();
           (METADATA || []).forEach((item) => {
             const value = annotationValue(item, column.key);
@@ -488,7 +803,7 @@
             entry.value,
             {
               ...entry,
-              color: entry.value === "未填写" ? EMPTY_COLOR : COLOR_PALETTE[index % COLOR_PALETTE.length],
+              color: entry.value === "未填写" ? annotationStyle.emptyColor : annotationStyle.palette[index % annotationStyle.palette.length],
             },
           ]));
           return [column.key, map];
@@ -496,7 +811,7 @@
       }
 
       function colorFor(key, value, colorMaps) {
-        return colorMaps[key]?.get(value)?.color || EMPTY_COLOR;
+        return colorMaps[key]?.get(value)?.color || annotationStyle.emptyColor;
       }
 
       function formatAnnotationLabel(key, value) {
@@ -511,21 +826,326 @@
             <strong>${escapeHtml(column.label)}</strong>
             ${rows.slice(0, 12).map((row) => `
               <div class="legend-row">
-                <i class="legend-swatch" style="background:${row.color}"></i>
+                <i class="legend-swatch" style="${legendSwatchStyle(row.color)}"></i>
                 <span>${escapeHtml(formatAnnotationLabel(column.key, row.value))}</span>
                 <b>${row.count}</b>
               </div>
-            `).join("") || `<div class="legend-row"><i class="legend-swatch" style="background:${EMPTY_COLOR}"></i><span>暂无</span><b>0</b></div>`}
+            `).join("") || `<div class="legend-row"><i class="legend-swatch" style="${legendSwatchStyle(annotationStyle.emptyColor)}"></i><span>暂无</span><b>0</b></div>`}
           </article>
         `;
       }
 
+      function legendSwatchStyle(color) {
+        const styles = [`background:${escapeAttr(color || annotationStyle.emptyColor)}`];
+        if (annotationStyle.shape === "circle") styles.push("border-radius:50%");
+        if (annotationStyle.shape === "rounded") styles.push("border-radius:6px");
+        if (annotationStyle.shape === "diamond") styles.push("transform:rotate(45deg);border-radius:2px");
+        return styles.join(";");
+      }
+
+      function loadAnnotationStyle() {
+        try {
+          return normalizeAnnotationStyle(JSON.parse(localStorage.getItem(ANNOTATION_STYLE_STORAGE_KEY) || "null"));
+        } catch {
+          return normalizeAnnotationStyle();
+        }
+      }
+
+      function normalizeAnnotationStyle(value = {}) {
+        const source = value && typeof value === "object" ? value : {};
+        const size = Math.max(10, Math.min(28, Number(source.size) || DEFAULT_ANNOTATION_STYLE.size));
+        const shape = ["square", "rounded", "circle", "diamond"].includes(source.shape) ? source.shape : DEFAULT_ANNOTATION_STYLE.shape;
+        const palette = Array.isArray(source.palette) ? source.palette : DEFAULT_ANNOTATION_STYLE.palette;
+        return {
+          size,
+          shape,
+          emptyColor: normalizeColor(source.emptyColor, DEFAULT_ANNOTATION_STYLE.emptyColor),
+          palette: DEFAULT_ANNOTATION_STYLE.palette.map((color, index) => normalizeColor(palette[index], color)),
+        };
+      }
+
+      function normalizeColor(value, fallback) {
+        const color = String(value || "").trim();
+        return /^#[0-9a-f]{6}$/i.test(color) ? color : fallback;
+      }
+
+      function saveAnnotationStyle() {
+        try {
+          localStorage.setItem(ANNOTATION_STYLE_STORAGE_KEY, JSON.stringify(annotationStyle));
+        } catch {}
+      }
+
+      function updateAnnotationStyle(patch, options = {}) {
+        annotationStyle = normalizeAnnotationStyle({ ...annotationStyle, ...patch });
+        saveAnnotationStyle();
+        if (options.renderControls !== false) renderAnnotationStyleControls();
+        renderTree();
+        renderMetadata();
+      }
+
+      function resetAnnotationStyle() {
+        annotationStyle = normalizeAnnotationStyle(DEFAULT_ANNOTATION_STYLE);
+        saveAnnotationStyle();
+        renderAnnotationStyleControls();
+        renderTree();
+        renderMetadata();
+      }
+
+      function renderAnnotationStyleControls() {
+        const size = document.getElementById("annotation-marker-size");
+        const sizeValue = document.getElementById("annotation-marker-size-value");
+        const shape = document.getElementById("annotation-marker-shape");
+        const emptyColor = document.getElementById("annotation-empty-color");
+        const paletteGrid = document.getElementById("annotation-palette-grid");
+        if (size) size.value = String(annotationStyle.size);
+        if (sizeValue) {
+          sizeValue.value = `${annotationStyle.size}px`;
+          sizeValue.textContent = `${annotationStyle.size}px`;
+        }
+        if (shape) shape.value = annotationStyle.shape;
+        if (emptyColor) emptyColor.value = annotationStyle.emptyColor;
+        if (paletteGrid) {
+          paletteGrid.innerHTML = annotationStyle.palette.map((color, index) => `
+            <label class="annotation-color-cell" title="颜色 ${index + 1}">
+              <span>${index + 1}</span>
+              <input type="color" value="${escapeAttr(color)}" data-palette-index="${index}">
+            </label>
+          `).join("");
+        }
+      }
+
+      function bindAnnotationStyleControls() {
+        document.getElementById("annotation-marker-size")?.addEventListener("input", (event) => {
+          const sizeValue = document.getElementById("annotation-marker-size-value");
+          if (sizeValue) {
+            sizeValue.value = `${event.target.value}px`;
+            sizeValue.textContent = `${event.target.value}px`;
+          }
+          updateAnnotationStyle({ size: Number(event.target.value) }, { renderControls: false });
+        });
+        document.getElementById("annotation-marker-shape")?.addEventListener("change", (event) => {
+          updateAnnotationStyle({ shape: event.target.value });
+        });
+        document.getElementById("annotation-empty-color")?.addEventListener("input", (event) => {
+          updateAnnotationStyle({ emptyColor: event.target.value }, { renderControls: false });
+        });
+        document.getElementById("annotation-palette-grid")?.addEventListener("input", (event) => {
+          const input = event.target.closest("[data-palette-index]");
+          if (!input) return;
+          const index = Number(input.dataset.paletteIndex);
+          const palette = [...annotationStyle.palette];
+          palette[index] = input.value;
+          updateAnnotationStyle({ palette }, { renderControls: false });
+        });
+        document.getElementById("annotation-style-reset")?.addEventListener("click", resetAnnotationStyle);
+      }
+
+      function loadAnnotationColumns() {
+        try {
+          const stored = JSON.parse(localStorage.getItem(ANNOTATION_STORAGE_KEY) || "null");
+          if (Array.isArray(stored) && stored.length) return stored;
+        } catch {}
+        return DEFAULT_ANNOTATION_COLUMNS;
+      }
+
+      function normalizeAnnotationColumns(items, options = {}) {
+        const catalog = annotationCatalogByKey();
+        const selected = [];
+        const seen = new Set();
+        (Array.isArray(items) ? items : []).forEach((item) => {
+          const key = String(item?.key || item || "").trim();
+          if (!key || seen.has(key) || !catalog.has(key)) return;
+          selected.push({ key, label: catalog.get(key).label || key });
+          seen.add(key);
+        });
+        if (selected.length) return selected.slice(0, 12);
+        if (options.allowEmpty) return [];
+        return (Array.isArray(DEFAULT_ANNOTATION_COLUMNS) ? DEFAULT_ANNOTATION_COLUMNS : [])
+          .filter((item) => item?.key && catalog.has(item.key))
+          .map((item) => ({ key: item.key, label: catalog.get(item.key).label || item.label || item.key }))
+          .slice(0, 12);
+      }
+
+      function annotationCatalogByKey() {
+        const map = new Map();
+        (Array.isArray(ANNOTATION_CATALOG) ? ANNOTATION_CATALOG : []).forEach((item) => {
+          const key = String(item?.key || "").trim();
+          if (!key || map.has(key) || !annotationFieldHasData(key)) return;
+          map.set(key, { key, label: String(item.label || key).trim() || key });
+        });
+        (Array.isArray(DEFAULT_ANNOTATION_COLUMNS) ? DEFAULT_ANNOTATION_COLUMNS : []).forEach((item) => {
+          const key = String(item?.key || "").trim();
+          if (!key || map.has(key) || !annotationFieldHasData(key)) return;
+          map.set(key, { key, label: String(item.label || key).trim() || key });
+        });
+        return map;
+      }
+
+      function annotationFieldHasData(key) {
+        const normalizedKey = String(key || "").trim();
+        if (!normalizedKey) return false;
+        if (normalizedKey.startsWith("gene:")) return true;
+        return (METADATA || []).some((item) => {
+          const value = String((item || {})[normalizedKey] ?? "").trim();
+          return value && value !== "未填写";
+        });
+      }
+
+      function renderAnnotationControls() {
+        const picker = document.getElementById("annotation-field-picker");
+        const chips = document.getElementById("annotation-chip-list");
+        const summary = document.getElementById("annotation-summary");
+        const search = document.getElementById("annotation-field-search");
+        const query = String(search?.value || "").trim().toLowerCase();
+        const catalog = Array.from(annotationCatalogByKey().values());
+        const selectedKeys = new Set(annotationColumns.map((column) => column.key));
+        if (summary) {
+          summary.textContent = annotationColumns.length
+            ? `树右侧色块依次为 ${annotationColumns.map((column) => column.label).join("、")}`
+            : "树右侧暂不显示注释字段";
+        }
+        if (chips) {
+          chips.innerHTML = annotationColumns.map((column, index) => `
+            <span class="annotation-chip">
+              <b>${index + 1}</b>${escapeHtml(column.label)}
+              <button type="button" title="移除 ${escapeAttr(column.label)}" data-remove-annotation="${escapeAttr(column.key)}">×</button>
+            </span>
+          `).join("");
+        }
+        if (picker) {
+          const available = catalog.filter((item) => {
+            if (selectedKeys.has(item.key)) return false;
+            if (!query) return true;
+            return `${item.label} ${item.key}`.toLowerCase().includes(query);
+          });
+          const suffix = query && available.length ? `（${available.length} 项）` : "";
+          picker.innerHTML = `<option value="">追加注释字段${suffix}...</option>${available.slice(0, 300).map((item) => `<option value="${escapeAttr(item.key)}">${escapeHtml(item.label)}</option>`).join("")}`;
+          picker.disabled = annotationColumns.length >= 12 || !available.length;
+        }
+      }
+
+      function saveAnnotationColumns() {
+        try {
+          localStorage.setItem(ANNOTATION_STORAGE_KEY, JSON.stringify(annotationColumns));
+        } catch {}
+      }
+
+      function updateAnnotationColumns(nextColumns) {
+        annotationColumns = normalizeAnnotationColumns(nextColumns, { allowEmpty: true });
+        saveAnnotationColumns();
+        renderAnnotationControls();
+        renderTree();
+        renderMetadata();
+      }
+
+      function ensureAnnotationValues(fields) {
+        const missing = uniqueValues(fields)
+          .filter((field) => field && !loadedAnnotationFields.has(field));
+        if (!missing.length) return annotationValueRequest;
+        annotationValueRequest = annotationValueRequest
+          .catch(() => {})
+          .then(() => fetchAnnotationValues(missing));
+        return annotationValueRequest;
+      }
+
+      async function fetchAnnotationValues(fields) {
+        const response = await fetch(ANNOTATION_VALUES_URL, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ fields }),
+        });
+        if (!response.ok) throw new Error("读取注释字段失败");
+        const payload = await response.json();
+        const rowsByKey = new Map((METADATA || []).map((row) => [row.tree_id || row.sample, row]));
+        (payload.rows || []).forEach((row) => {
+          const target = rowsByKey.get(row.tree_id || row.sample);
+          if (!target) return;
+          Object.entries(row.values || {}).forEach(([key, value]) => {
+            target[key] = value;
+          });
+        });
+        (payload.fields || fields).forEach((field) => loadedAnnotationFields.add(field));
+      }
+
+      function uniqueValues(items) {
+        return Array.from(new Set((Array.isArray(items) ? items : []).map((item) => String(item || "").trim()).filter(Boolean)));
+      }
+
+      function bindAnnotationControls() {
+        const panel = document.getElementById("annotation-panel");
+        if (panel) {
+          try {
+            const storedOpen = localStorage.getItem(ANNOTATION_PANEL_STORAGE_KEY);
+            if (storedOpen === "false") panel.removeAttribute("open");
+          } catch {}
+          panel.addEventListener("toggle", () => {
+            try {
+              localStorage.setItem(ANNOTATION_PANEL_STORAGE_KEY, panel.open ? "true" : "false");
+            } catch {}
+          });
+        }
+        document.getElementById("annotation-field-search")?.addEventListener("input", renderAnnotationControls);
+        document.getElementById("annotation-field-picker")?.addEventListener("change", async (event) => {
+          const key = String(event.target.value || "").trim();
+          if (!key) return;
+          const catalog = annotationCatalogByKey();
+          const item = catalog.get(key);
+          if (item) {
+            event.target.disabled = true;
+            try {
+              await ensureAnnotationValues([key]);
+              updateAnnotationColumns([...annotationColumns, item]);
+            } catch {
+              updateAnnotationColumns([...annotationColumns, item]);
+            } finally {
+              event.target.disabled = false;
+            }
+          }
+          event.target.value = "";
+        });
+        document.getElementById("annotation-chip-list")?.addEventListener("click", (event) => {
+          const button = event.target.closest("[data-remove-annotation]");
+          if (!button) return;
+          updateAnnotationColumns(annotationColumns.filter((column) => column.key !== button.dataset.removeAnnotation));
+        });
+      }
+
       function bindExportActions() {
+        document.getElementById("toggle-tree-layout")?.addEventListener("click", () => {
+          updateTreeLayoutMode(treeLayoutMode === "circular" ? "rectangular" : "circular");
+        });
         document.getElementById("export-tree-svg")?.addEventListener("click", () => {
           const svgText = serializeTreeSvg();
           downloadBlob(new Blob([svgText], { type: "image/svg+xml;charset=utf-8" }), `${safeFilename(EXPORT_BASENAME)}.svg`);
         });
         document.getElementById("export-tree-png")?.addEventListener("click", exportTreePng);
+      }
+
+      function loadTreeLayoutMode() {
+        try {
+          return localStorage.getItem(TREE_LAYOUT_STORAGE_KEY) === "circular" ? "circular" : "rectangular";
+        } catch {
+          return "rectangular";
+        }
+      }
+
+      function updateTreeLayoutMode(mode) {
+        treeLayoutMode = mode === "circular" ? "circular" : "rectangular";
+        try {
+          localStorage.setItem(TREE_LAYOUT_STORAGE_KEY, treeLayoutMode);
+        } catch {}
+        renderTreeLayoutButton();
+        renderTree();
+      }
+
+      function renderTreeLayoutButton() {
+        const button = document.getElementById("toggle-tree-layout");
+        if (!button) return;
+        const isCircular = treeLayoutMode === "circular";
+        button.textContent = isCircular ? "矩形树" : "圆形树";
+        button.classList.toggle("is-active", isCircular);
+        button.setAttribute("aria-pressed", isCircular ? "true" : "false");
+        button.title = isCircular ? "切换为矩形树" : "切换为圆形树";
       }
 
       function serializeTreeSvg() {
@@ -539,7 +1159,7 @@
           .leaf-dot{fill:#006a61;stroke:#fff;stroke-width:2}
           .leaf-label{fill:#17233a;font-family:Source Sans 3,PingFang SC,Microsoft YaHei,sans-serif;font-size:12px;font-weight:700}
           .leaf-guide{stroke:#c6d0dd;stroke-width:1.4;stroke-dasharray:5 6}
-          .leaf-annotation{stroke:#fff;stroke-width:1;shape-rendering:crispEdges}
+          .leaf-annotation{stroke:#fff;stroke-width:1}
           .annotation-head{fill:#64748b;font-family:Source Sans 3,PingFang SC,Microsoft YaHei,sans-serif;font-size:10px;font-weight:850}
           .axis-label{fill:#64748b;font-family:Source Sans 3,PingFang SC,Microsoft YaHei,sans-serif;font-size:11px}
         `;
@@ -587,9 +1207,22 @@
         return String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]));
       }
 
+      function escapeAttr(value) {
+        return escapeHtml(value);
+      }
+
+      renderAnnotationControls();
+      renderAnnotationStyleControls();
+      renderTreeLayoutButton();
+      bindAnnotationControls();
+      bindAnnotationStyleControls();
       renderTree();
       renderMetadata();
       bindExportActions();
+      ensureAnnotationValues(annotationColumns.map((column) => column.key)).then(() => {
+        renderTree();
+        renderMetadata();
+      }).catch(() => {});
       let resizeTimer = 0;
       window.addEventListener("resize", () => {
         window.clearTimeout(resizeTimer);
