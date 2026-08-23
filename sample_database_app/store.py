@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 import sys
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -86,6 +88,43 @@ DEFAULT_ALLOWED_VIRUSES = [
     "hiv",
     "sapovirus",
 ]
+
+
+SQLITE_SCHEMA_VERSION = 1
+SQLITE_DEFAULT_TIMEOUT_SECONDS = 30.0
+SQLITE_DEFAULT_WAL_AUTOCHECKPOINT_PAGES = 1000
+SQLITE_SYNCHRONOUS_LEVELS = {
+    "OFF": 0,
+    "NORMAL": 1,
+    "FULL": 2,
+    "EXTRA": 3,
+}
+SQLITE_SYNCHRONOUS_LABELS = {value: key for key, value in SQLITE_SYNCHRONOUS_LEVELS.items()}
+
+
+def _sqlite_timeout_seconds() -> float:
+    raw_value = str(os.environ.get("SAMPLE_DB_SQLITE_TIMEOUT_SECONDS", SQLITE_DEFAULT_TIMEOUT_SECONDS)).strip()
+    try:
+        value = float(raw_value)
+    except ValueError:
+        value = SQLITE_DEFAULT_TIMEOUT_SECONDS
+    return max(1.0, min(value, 300.0))
+
+
+def _sqlite_synchronous_level() -> int:
+    requested = str(os.environ.get("SAMPLE_DB_SQLITE_SYNCHRONOUS", "FULL")).strip().upper()
+    return SQLITE_SYNCHRONOUS_LEVELS.get(requested, SQLITE_SYNCHRONOUS_LEVELS["FULL"])
+
+
+def _sqlite_wal_autocheckpoint_pages() -> int:
+    raw_value = str(
+        os.environ.get("SAMPLE_DB_SQLITE_WAL_AUTOCHECKPOINT_PAGES", SQLITE_DEFAULT_WAL_AUTOCHECKPOINT_PAGES)
+    ).strip()
+    try:
+        value = int(raw_value)
+    except ValueError:
+        value = SQLITE_DEFAULT_WAL_AUTOCHECKPOINT_PAGES
+    return max(1, min(value, 100_000))
 
 
 def utc_now_iso() -> str:
@@ -251,6 +290,7 @@ class PortalStore:
 
     @classmethod
     def from_project_root(cls, project_root: Path) -> "PortalStore":
+        project_root.mkdir(parents=True, exist_ok=True)
         db_path = project_root / "bac_analysis_portal.sqlite3"
         store = cls(db_path=db_path, project_root=project_root)
         store.initialize()
@@ -258,6 +298,7 @@ class PortalStore:
 
     def initialize(self) -> None:
         with self.connect() as conn:
+            self._ensure_wal_journal_mode(conn)
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS users (
@@ -395,6 +436,23 @@ class PortalStore:
                     config_json TEXT NOT NULL DEFAULT '{}',
                     position INTEGER NOT NULL DEFAULT 0,
                     updated_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS sample_library_metadata_template_versions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    version_id TEXT NOT NULL UNIQUE,
+                    version_label TEXT NOT NULL DEFAULT '',
+                    items_json TEXT NOT NULL,
+                    summary TEXT NOT NULL DEFAULT '',
+                    operator TEXT NOT NULL DEFAULT '',
+                    field_count INTEGER NOT NULL DEFAULT 0,
+                    required_count INTEGER NOT NULL DEFAULT 0,
+                    recommended_count INTEGER NOT NULL DEFAULT 0,
+                    dictionary_count INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
                 )
                 """
             )
@@ -721,6 +779,7 @@ class PortalStore:
                 """,
                 ("max_concurrent_tasks", "2", utc_now_iso()),
             )
+            self._apply_schema_migrations(conn)
 
     def _ensure_sample_library_indexes(self, conn: sqlite3.Connection) -> None:
         indexes = [
@@ -825,9 +884,128 @@ class PortalStore:
                 rows,
             )
 
+    def _ensure_wal_journal_mode(self, conn: sqlite3.Connection) -> None:
+        mode_row = conn.execute("PRAGMA journal_mode = WAL").fetchone()
+        journal_mode = str(mode_row[0] if mode_row else "").strip().lower()
+        if journal_mode != "wal":
+            raise RuntimeError(f"SQLite 无法启用 WAL 日志模式，当前模式为: {journal_mode or 'unknown'}")
+
+    def _apply_schema_migrations(self, conn: sqlite3.Connection) -> None:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS schema_migrations (
+                version INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                applied_at TEXT NOT NULL
+            )
+            """
+        )
+        applied_versions = {
+            int(row["version"])
+            for row in conn.execute("SELECT version FROM schema_migrations").fetchall()
+        }
+        migrations: list[tuple[int, str, Any]] = [
+            (1, "sqlite_runtime_hardening", self._migration_sqlite_runtime_hardening),
+        ]
+        for version, name, migration in migrations:
+            if version in applied_versions:
+                continue
+            savepoint = f"schema_migration_{version}"
+            conn.execute(f"SAVEPOINT {savepoint}")
+            try:
+                migration(conn)
+                conn.execute(
+                    "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
+                    (version, name, utc_now_iso()),
+                )
+                conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+            except Exception:
+                conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+                raise
+
+    def _migration_sqlite_runtime_hardening(self, conn: sqlite3.Connection) -> None:
+        conn.execute(
+            """
+            INSERT INTO settings (key, value, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+            """,
+            ("sqlite_schema_version", str(SQLITE_SCHEMA_VERSION), utc_now_iso()),
+        )
+
+    def sqlite_integrity_report(self, *, full: bool = False) -> dict[str, Any]:
+        with self.connect() as conn:
+            check_name = "integrity_check" if full else "quick_check"
+            integrity_rows = [str(row[0]) for row in conn.execute(f"PRAGMA {check_name}").fetchall()]
+            foreign_key_rows = [dict(row) for row in conn.execute("PRAGMA foreign_key_check").fetchall()]
+            journal_mode_row = conn.execute("PRAGMA journal_mode").fetchone()
+            synchronous_row = conn.execute("PRAGMA synchronous").fetchone()
+            foreign_keys_row = conn.execute("PRAGMA foreign_keys").fetchone()
+            busy_timeout_row = conn.execute("PRAGMA busy_timeout").fetchone()
+            wal_autocheckpoint_row = conn.execute("PRAGMA wal_autocheckpoint").fetchone()
+            migrations = [
+                dict(row)
+                for row in conn.execute(
+                    "SELECT version, name, applied_at FROM schema_migrations ORDER BY version ASC"
+                ).fetchall()
+            ]
+
+        journal_mode = str(journal_mode_row[0] if journal_mode_row else "").strip().lower()
+        synchronous_level = int(synchronous_row[0] if synchronous_row else -1)
+        foreign_keys_enabled = bool(foreign_keys_row[0] if foreign_keys_row else 0)
+        busy_timeout_ms = int(busy_timeout_row[0] if busy_timeout_row else 0)
+        wal_autocheckpoint_pages = int(wal_autocheckpoint_row[0] if wal_autocheckpoint_row else 0)
+        integrity_ok = integrity_rows == ["ok"]
+        expected_synchronous = _sqlite_synchronous_level()
+        expected_busy_timeout_ms = int(_sqlite_timeout_seconds() * 1000)
+        expected_wal_autocheckpoint = _sqlite_wal_autocheckpoint_pages()
+        problems: list[str] = []
+        if not integrity_ok:
+            problems.append("SQLite 完整性检查未返回 ok")
+        if foreign_key_rows:
+            problems.append(f"检测到 {len(foreign_key_rows)} 条外键完整性问题")
+        if journal_mode != "wal":
+            problems.append(f"日志模式为 {journal_mode or 'unknown'}，预期 wal")
+        if not foreign_keys_enabled:
+            problems.append("当前连接未启用外键检查")
+        if synchronous_level != expected_synchronous:
+            problems.append(
+                f"同步级别为 {SQLITE_SYNCHRONOUS_LABELS.get(synchronous_level, synchronous_level)}，"
+                f"预期 {SQLITE_SYNCHRONOUS_LABELS[expected_synchronous]}"
+            )
+        if busy_timeout_ms < expected_busy_timeout_ms:
+            problems.append(f"忙等待为 {busy_timeout_ms}ms，低于配置的 {expected_busy_timeout_ms}ms")
+        if wal_autocheckpoint_pages != expected_wal_autocheckpoint:
+            problems.append(
+                f"WAL 自动检查点为 {wal_autocheckpoint_pages} 页，"
+                f"预期 {expected_wal_autocheckpoint} 页"
+            )
+        if not migrations or int(migrations[-1]["version"]) != SQLITE_SCHEMA_VERSION:
+            problems.append(f"模式版本未达到 {SQLITE_SCHEMA_VERSION}")
+        return {
+            "status": "ok" if not problems else "degraded",
+            "check": check_name,
+            "integrity": integrity_rows,
+            "foreign_key_violations": foreign_key_rows,
+            "journal_mode": journal_mode,
+            "synchronous": SQLITE_SYNCHRONOUS_LABELS.get(synchronous_level, str(synchronous_level)),
+            "foreign_keys": foreign_keys_enabled,
+            "busy_timeout_ms": busy_timeout_ms,
+            "wal_autocheckpoint_pages": wal_autocheckpoint_pages,
+            "schema_version": int(migrations[-1]["version"]) if migrations else 0,
+            "migrations": migrations,
+            "problems": problems,
+        }
+
     def connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path)
+        timeout_seconds = _sqlite_timeout_seconds()
+        conn = sqlite3.connect(self.db_path, timeout=timeout_seconds)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute(f"PRAGMA busy_timeout = {int(timeout_seconds * 1000)}")
+        conn.execute(f"PRAGMA synchronous = {_sqlite_synchronous_level()}")
+        conn.execute(f"PRAGMA wal_autocheckpoint = {_sqlite_wal_autocheckpoint_pages()}")
         return conn
 
     def authenticate(self, username: str, password: str) -> dict[str, Any] | None:
@@ -1646,45 +1824,16 @@ class PortalStore:
 
     def list_sample_library_metadata_templates(self) -> list[dict[str, Any]]:
         with self.connect() as conn:
-            rows = conn.execute(
-                """
-                SELECT field_key, label, field_type, options_json, config_json, position, updated_at
-                FROM sample_library_metadata_templates
-                ORDER BY position ASC, id ASC
-                """
-            ).fetchall()
-        items: list[dict[str, Any]] = []
-        for row in rows:
-            raw_options = str(row["options_json"] or "").strip()
-            raw_config = str(row["config_json"] or "").strip()
-            try:
-                options = json.loads(raw_options) if raw_options else []
-            except Exception:
-                options = []
-            try:
-                config = json.loads(raw_config) if raw_config else {}
-            except Exception:
-                config = {}
-            if not isinstance(config, dict):
-                config = {}
-            items.append(
-                {
-                    "key": row["field_key"],
-                    "label": row["label"] or row["field_key"],
-                    "type": row["field_type"] or "text",
-                    "options": options if isinstance(options, list) else [],
-                    "group": str(config.get("group") or "").strip(),
-                    "requirement": str(config.get("requirement") or "").strip(),
-                    "placeholder": str(config.get("placeholder") or "").strip(),
-                    "help_text": str(config.get("help_text") or "").strip(),
-                    "dictionary_name": str(config.get("dictionary_name") or "").strip(),
-                    "position": row["position"],
-                    "updated_at": row["updated_at"],
-                }
-            )
-        return items
+            return self._list_sample_library_metadata_templates(conn)
 
-    def upsert_sample_library_metadata_templates(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def upsert_sample_library_metadata_templates(
+        self,
+        items: list[dict[str, Any]],
+        *,
+        operator: str = "",
+        summary: str = "",
+        create_version: bool = True,
+    ) -> list[dict[str, Any]]:
         normalized: list[dict[str, Any]] = []
         for position, item in enumerate(items):
             field_key = str(item.get("key") or "").strip()
@@ -1738,7 +1887,151 @@ class PortalStore:
                     payload,
                 )
             self._refresh_sample_library_status_cache(conn, force=True)
+            saved_items = self._list_sample_library_metadata_templates(conn)
+            if create_version:
+                self._insert_sample_library_metadata_template_version(
+                    conn,
+                    saved_items,
+                    operator=operator,
+                    summary=summary or "保存字段模板",
+                )
         return self.list_sample_library_metadata_templates()
+
+    def list_sample_library_metadata_template_versions(self, limit: int = 20) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT version_id, version_label, summary, operator, field_count, required_count, recommended_count, dictionary_count, created_at
+                FROM sample_library_metadata_template_versions
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (max(1, min(int(limit or 20), 100)),),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def delete_sample_library_metadata_template_version(self, version_id: str) -> None:
+        normalized_version_id = str(version_id or "").strip()
+        if not normalized_version_id:
+            raise ValueError("缺少字段模板版本 ID")
+        with self.connect() as conn:
+            cursor = conn.execute(
+                "DELETE FROM sample_library_metadata_template_versions WHERE version_id = ?",
+                (normalized_version_id,),
+            )
+            if cursor.rowcount == 0:
+                raise ValueError("字段模板版本不存在")
+
+    def restore_sample_library_metadata_template_version(
+        self,
+        version_id: str,
+        *,
+        operator: str = "",
+    ) -> list[dict[str, Any]]:
+        normalized_version_id = str(version_id or "").strip()
+        if not normalized_version_id:
+            raise ValueError("缺少字段模板版本 ID")
+        with self.connect() as conn:
+            row = conn.execute(
+                """
+                SELECT version_id, items_json
+                FROM sample_library_metadata_template_versions
+                WHERE version_id = ?
+                """,
+                (normalized_version_id,),
+            ).fetchone()
+            if row is None:
+                raise ValueError("字段模板版本不存在")
+            try:
+                items = json.loads(str(row["items_json"] or "[]"))
+            except Exception as exc:
+                raise ValueError("字段模板版本内容损坏") from exc
+        if not isinstance(items, list):
+            raise ValueError("字段模板版本内容损坏")
+        return self.upsert_sample_library_metadata_templates(
+            [item for item in items if isinstance(item, dict)],
+            operator=operator,
+            summary=f"恢复字段模板版本 {normalized_version_id}",
+            create_version=True,
+        )
+
+    def _list_sample_library_metadata_templates(self, conn: sqlite3.Connection) -> list[dict[str, Any]]:
+        rows = conn.execute(
+            """
+            SELECT field_key, label, field_type, options_json, config_json, position, updated_at
+            FROM sample_library_metadata_templates
+            ORDER BY position ASC, id ASC
+            """
+        ).fetchall()
+        return [self._metadata_template_row_to_item(row) for row in rows]
+
+    def _metadata_template_row_to_item(self, row: sqlite3.Row) -> dict[str, Any]:
+        raw_options = str(row["options_json"] or "").strip()
+        raw_config = str(row["config_json"] or "").strip()
+        try:
+            options = json.loads(raw_options) if raw_options else []
+        except Exception:
+            options = []
+        try:
+            config = json.loads(raw_config) if raw_config else {}
+        except Exception:
+            config = {}
+        if not isinstance(config, dict):
+            config = {}
+        return {
+            "key": row["field_key"],
+            "label": row["label"] or row["field_key"],
+            "type": row["field_type"] or "text",
+            "options": options if isinstance(options, list) else [],
+            "group": str(config.get("group") or "").strip(),
+            "requirement": str(config.get("requirement") or "").strip(),
+            "placeholder": str(config.get("placeholder") or "").strip(),
+            "help_text": str(config.get("help_text") or "").strip(),
+            "dictionary_name": str(config.get("dictionary_name") or "").strip(),
+            "position": row["position"],
+            "updated_at": row["updated_at"],
+        }
+
+    def _insert_sample_library_metadata_template_version(
+        self,
+        conn: sqlite3.Connection,
+        items: list[dict[str, Any]],
+        *,
+        operator: str,
+        summary: str,
+    ) -> dict[str, Any]:
+        now = utc_now_iso()
+        version_id = f"tmpl-{now.replace(':', '').replace('-', '').replace('+', 'z')}-{uuid.uuid4().hex[:6]}"
+        required_count = sum(1 for item in items if item.get("requirement") == "required")
+        recommended_count = sum(1 for item in items if item.get("requirement") == "recommended")
+        dictionary_count = sum(1 for item in items if isinstance(item.get("options"), list) and item.get("options"))
+        version_label = f"字段模板 {now[:10]} {now[11:16]}"
+        payload = {
+            "version_id": version_id,
+            "version_label": version_label,
+            "items_json": json.dumps(items, ensure_ascii=False),
+            "summary": str(summary or "保存字段模板").strip(),
+            "operator": str(operator or "").strip(),
+            "field_count": len(items),
+            "required_count": required_count,
+            "recommended_count": recommended_count,
+            "dictionary_count": dictionary_count,
+            "created_at": now,
+        }
+        conn.execute(
+            """
+            INSERT INTO sample_library_metadata_template_versions (
+                version_id, version_label, items_json, summary, operator, field_count,
+                required_count, recommended_count, dictionary_count, created_at
+            )
+            VALUES (
+                :version_id, :version_label, :items_json, :summary, :operator, :field_count,
+                :required_count, :recommended_count, :dictionary_count, :created_at
+            )
+            """,
+            payload,
+        )
+        return {key: value for key, value in payload.items() if key != "items_json"}
 
     def get_sample_library_record(self, sample_key: str) -> dict[str, Any]:
         with self.connect() as conn:

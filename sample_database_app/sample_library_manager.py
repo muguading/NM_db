@@ -30,10 +30,15 @@ MENINGITIDIS_SAMPLE_TYPE = "fasta"
 FIXED_SUSPECTED_SYNDROME = "脑膜炎/脑膜脑炎"
 FASTA_ONLY_PROVENANCE_VERSION = 1
 FASTA_ONLY_PIPELINE_MODULE = "sample_database_app.pipeline.run_nm_fasta_pipeline"
-FASTA_ONLY_DELIVERY_ROOT = Path("/Users/wuhhh/Desktop/徐老师/代码/metagenomic/delivery/neisseria_meningitidis_pipeline")
+_LEGACY_FASTA_DELIVERY_ROOT = Path("/Users/wuhhh/Desktop/徐老师/代码/metagenomic/delivery/neisseria_meningitidis_pipeline")
+FASTA_ONLY_DELIVERY_ROOT = Path(
+    os.environ.get(
+        "NM_FASTA_DELIVERY_ROOT",
+        str(_LEGACY_FASTA_DELIVERY_ROOT if _LEGACY_FASTA_DELIVERY_ROOT.is_dir() else "/opt/nm-portal/databases/neisseria_meningitidis_pipeline"),
+    )
+).expanduser()
 FASTA_ONLY_PUBMLST_BLAST_INDEX = (
-    Path(__file__).resolve().parent
-    / "data"
+    Path(os.environ.get("SAMPLE_DB_DATA_ROOT", str(Path(__file__).resolve().parent / "data"))).expanduser()
     / "pubmlst"
     / "neisseria_meningitidis_api"
     / "blast"
@@ -53,13 +58,33 @@ FASTA_ONLY_SOFTWARE_VERSION_COMMANDS: dict[str, list[str]] = {
 }
 FASTA_ONLY_STEP_PLAN: list[dict[str, str]] = [
     {"step": "normalize_fasta", "software": "python", "command": "normalize input FASTA into fastq_analysis/<sample>/<sample>.final.fasta"},
-    {"step": "assembly_summary", "software": "seqkit", "command": "seqkit stat <sample>.final.fasta -b -T -a"},
+    {"step": "assembly_summary", "software": "seqkit/checkm2", "command": "seqkit stat <sample>.final.fasta -b -T -a; optional checkm2 predict for completeness/contamination"},
     {"step": "annotation_amr_virulence", "software": "prokka/abricate/staramr", "command": "delivery nm_pipeline main_process FASTA-only annotation callbacks"},
     {"step": "mlst", "software": "mlst/mummer/seqkit", "command": "mlst --scheme neisseria --quiet --csv <sample>.final.fasta"},
     {"step": "serotype", "software": "meningotype/blastn/blastx", "command": "meningotype <sample>.final.fasta --all --cpus <thread>"},
     {"step": "pubmlst_allele_blast", "software": "blastn", "command": "blastn -query <sample>.final.fasta -db <per-locus-db> -outfmt 6 -max_target_seqs 25"},
+    {"step": "cgmlst_v3_typing", "software": "python", "command": "match exact PubMLST allele profile against bigsdb.txt N. meningitidis cgMLST v3 profiles"},
     {"step": "amr_site_postprocess", "software": "python", "command": "run_neisseria_meningitidis_pipeline._postprocess_neisseria_amr(<output>)"},
 ]
+
+
+def analysis_run_root(project_root: Path, record: dict[str, Any], *, username: str = "") -> Path:
+    """Return a stable, user- and record-scoped analysis directory."""
+    owner = str(record.get("owner") or username or "unknown").strip() or "unknown"
+    sample_name = _safe_analysis_sample_name(
+        record.get("sample_name") or record.get("sample_key") or "sample"
+    )
+    sample_key = str(record.get("sample_key") or sample_name).strip() or sample_name
+    owner_slug = _safe_analysis_sample_name(owner)
+    owner_hash = hashlib.sha256(owner.encode("utf-8")).hexdigest()[:12]
+    sample_hash = hashlib.sha256(sample_key.encode("utf-8")).hexdigest()[:12]
+    return (
+        project_root
+        / "analysis_runs"
+        / "by_user"
+        / f"{owner_slug}--{owner_hash}"
+        / f"{sample_name}--{sample_hash}"
+    )
 
 
 DEFAULT_SAMPLE_METADATA_TEMPLATES: list[dict[str, Any]] = [
@@ -716,6 +741,19 @@ def _path_fingerprint(path: Path) -> dict[str, Any]:
     return payload
 
 
+def _path_fingerprint_cache_key(path: Path) -> tuple[str, bool, int, int] | None:
+    expanded = path.expanduser()
+    try:
+        resolved = expanded.resolve()
+    except Exception:
+        resolved = expanded
+    try:
+        stat = resolved.stat()
+    except OSError:
+        return None
+    return (str(resolved), resolved.is_file(), stat.st_size, stat.st_mtime_ns)
+
+
 def _metadata_value(record: dict[str, Any], key: str) -> str:
     for item in _parse_metadata_items(record.get("custom_metadata_json")):
         if str(item.get("key") or "").strip() == key:
@@ -726,6 +764,17 @@ def _metadata_value(record: dict[str, Any], key: str) -> str:
 def _json_signature(payload: dict[str, Any]) -> str:
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
+
+
+def _fingerprint_changed(previous: Any, current: Any) -> bool:
+    if isinstance(previous, dict) and isinstance(current, dict):
+        previous_sha = str(previous.get("sha256") or "")
+        current_sha = str(current.get("sha256") or "")
+        if previous_sha and current_sha:
+            return previous_sha != current_sha
+        comparable_keys = ("exists", "type", "size")
+        return any(previous.get(key) != current.get(key) for key in comparable_keys)
+    return json.dumps(previous, ensure_ascii=False, sort_keys=True) != json.dumps(current, ensure_ascii=False, sort_keys=True)
 
 
 def _semantic_analysis_signature(signature_payload: Any) -> str:
@@ -743,7 +792,11 @@ def _fasta_signature_diff_details(previous_payload: dict[str, Any], current_payl
         "pipeline_steps": "分析步骤定义变化",
         "pipeline_module": "分析 pipeline 模块变化",
         "pipeline_script": "FASTA 分析脚本 run_nm_fasta_pipeline.py 已变化",
+        "serotype_runner": "血清型分析脚本 run_nm_serotype.py 已变化",
+        "meningotype_env": "血清型分析环境变化",
+        "checkm2_env": "CheckM2 完整性/污染率分析配置变化",
         "pubmlst_blast_index": "PubMLST BLAST 索引变化",
+        "cgmlst_v3_profiles": "cgMLST v3 Profile 表变化",
         "software_versions": "关键软件版本变化",
         "provenance_version": "分析溯源格式版本变化",
     }
@@ -751,7 +804,7 @@ def _fasta_signature_diff_details(previous_payload: dict[str, Any], current_payl
     for key, label in labels.items():
         previous_value = previous_payload.get(key)
         current_value = current_payload.get(key)
-        if json.dumps(previous_value, ensure_ascii=False, sort_keys=True) != json.dumps(current_value, ensure_ascii=False, sort_keys=True):
+        if _fingerprint_changed(previous_value, current_value):
             details.append(label)
     details.extend(_delivery_resource_diff_details(
         previous_payload.get("delivery_resources") if isinstance(previous_payload.get("delivery_resources"), dict) else {},
@@ -776,7 +829,7 @@ def _delivery_resource_diff_details(previous_resources: dict[str, Any], current_
     for key, label in labels.items():
         previous_value = previous_resources.get(key)
         current_value = current_resources.get(key)
-        if json.dumps(previous_value, ensure_ascii=False, sort_keys=True) != json.dumps(current_value, ensure_ascii=False, sort_keys=True):
+        if _fingerprint_changed(previous_value, current_value):
             details.append(label)
     return details
 
@@ -835,15 +888,28 @@ def _summarize_gene_rows(rows: list[dict[str, str]], *, limit: int = 8) -> str:
     return "、".join(seen[:limit]) if len(seen) <= limit else f"{'、'.join(seen[:limit])} 等 {len(seen)} 项"
 
 
+GENE_NAME_COLUMNS = (
+    "基因名称",
+    "gene_name",
+    "gene",
+    "Gene",
+    "GENE",
+    "SEQUENCE",
+    "AMR Gene",
+    "Virulence Gene",
+    "Virulence factor",
+    "VF Gene",
+)
+
+
 def _collect_gene_names(rows: list[dict[str, str]]) -> list[str]:
-    candidates = ("基因名称", "gene_name", "Gene", "GENE", "SEQUENCE", "AMR Gene", "Virulence Gene")
     seen: list[str] = []
     for row in rows:
         present = str(row.get("present") or row.get("Present") or "").strip().lower()
         status = str(row.get("status") or row.get("Status") or "").strip().lower()
         if present in {"false", "0", "no", "na"} or status in {"gene_not_found", "not_found", "absent"}:
             continue
-        value = _first_value([row], candidates)
+        value = _first_value([row], GENE_NAME_COLUMNS)
         if not value or value in seen:
             continue
         seen.append(value)
@@ -1129,10 +1195,50 @@ class SampleLibraryManager:
     def list_metadata_templates(self) -> list[dict[str, Any]]:
         return self._merge_default_metadata_templates(self.store.list_sample_library_metadata_templates())
 
-    def save_metadata_templates(self, metadata_templates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def save_metadata_templates(self, metadata_templates: list[dict[str, Any]], *, operator: str = "") -> dict[str, Any]:
         normalized_templates = self._build_shared_metadata_templates(metadata_templates)
-        self.store.upsert_sample_library_metadata_templates(normalized_templates)
+        current_templates = self.list_metadata_templates()
+        if self._metadata_templates_signature(current_templates) == self._metadata_templates_signature(normalized_templates):
+            return {"items": current_templates, "changed": False}
+        self.store.upsert_sample_library_metadata_templates(
+            normalized_templates,
+            operator=operator,
+            summary="保存数据库字段模板",
+        )
+        return {"items": self.list_metadata_templates(), "changed": True}
+
+    def list_metadata_template_versions(self, limit: int = 20) -> list[dict[str, Any]]:
+        return self.store.list_sample_library_metadata_template_versions(limit=limit)
+
+    def restore_metadata_template_version(self, version_id: str, *, operator: str = "") -> list[dict[str, Any]]:
+        self.store.restore_sample_library_metadata_template_version(version_id, operator=operator)
         return self.list_metadata_templates()
+
+    def delete_metadata_template_version(self, version_id: str) -> None:
+        self.store.delete_sample_library_metadata_template_version(version_id)
+
+    def _metadata_templates_signature(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        signature: list[dict[str, Any]] = []
+        for item in items:
+            key = str(item.get("key") or "").strip()
+            if not key:
+                continue
+            signature.append(
+                {
+                    "key": key,
+                    "label": str(item.get("label") or key).strip(),
+                    "type": str(item.get("type") or "text").strip() or "text",
+                    "options": [str(option).strip() for option in (item.get("options") or []) if str(option).strip()]
+                    if isinstance(item.get("options"), list)
+                    else [],
+                    "group": str(item.get("group") or "").strip(),
+                    "requirement": str(item.get("requirement") or "").strip(),
+                    "placeholder": str(item.get("placeholder") or "").strip(),
+                    "help_text": str(item.get("help_text") or "").strip(),
+                    "dictionary_name": str(item.get("dictionary_name") or "").strip(),
+                }
+            )
+        return signature
 
     def validate_metadata_items(
         self,
@@ -1415,7 +1521,7 @@ class SampleLibraryManager:
             raise ValueError(f"final.fasta 不存在: {fasta_path}")
 
         sample_name = _safe_analysis_sample_name(record.get("sample_name") or fasta_path.stem)
-        run_root = self.store.project_root / "analysis_runs" / sample_name
+        run_root = analysis_run_root(self.store.project_root, record, username=username)
         run_root.mkdir(parents=True, exist_ok=True)
         stats = _read_fasta_stats(fasta_path)
         analysis_context = self._build_fasta_analysis_context(
@@ -1498,6 +1604,13 @@ class SampleLibraryManager:
                 )
                 partial_base_run = self._find_latest_completed_fasta_analysis_run(record=record, run_root=run_root)
                 partial_plan = self._build_partial_rerun_plan(mismatch_details)
+                if (
+                    partial_base_run
+                    and (partial_plan or not mismatch_details)
+                    and self._needs_serotype_refresh(partial_base_run["output_dir"], analysis_context)
+                    and "serotype_only" not in partial_plan
+                ):
+                    partial_plan = [*partial_plan, "serotype_only"]
                 if partial_plan and partial_base_run:
                     previous_output_dir = partial_base_run["output_dir"]
                     if previous_output_dir.resolve() != output_dir.resolve():
@@ -1569,7 +1682,7 @@ class SampleLibraryManager:
                 "details": [],
             }
         sample_name = _safe_analysis_sample_name(record.get("sample_name") or fasta_path.stem)
-        run_root = self.store.project_root / "analysis_runs" / sample_name
+        run_root = analysis_run_root(self.store.project_root, record, username=username)
         analysis_context = self._build_fasta_analysis_context(
             fasta_path=fasta_path,
             skip_serotype=skip_serotype,
@@ -1601,7 +1714,7 @@ class SampleLibraryManager:
                 ],
             }
         details = []
-        if _metadata_value(record, "analysis_status") not in {"completed", "skipped_unchanged"}:
+        if _metadata_value(record, "analysis_status") != "completed":
             details.append("当前样本没有已完成的 FASTA 分析记录")
         if not _metadata_value(record, "analysis_output_dir"):
             details.append("样本主档缺少 analysis_output_dir")
@@ -1612,7 +1725,12 @@ class SampleLibraryManager:
             current_signature_payload=analysis_context.get("signature_payload") if isinstance(analysis_context.get("signature_payload"), dict) else {},
         )
         partial_plan = self._build_partial_rerun_plan(mismatch_details)
-        if partial_plan and self._find_latest_completed_fasta_analysis_run(record=record, run_root=run_root):
+        partial_base_run = self._find_latest_completed_fasta_analysis_run(record=record, run_root=run_root)
+        needs_serotype_refresh = bool(partial_base_run and self._needs_serotype_refresh(partial_base_run["output_dir"], analysis_context))
+        if needs_serotype_refresh and (partial_plan or not mismatch_details) and "serotype_only" not in partial_plan:
+            partial_plan = [*partial_plan, "serotype_only"]
+            mismatch_details = [*mismatch_details, "已有 FASTA 分析输出缺少可用血清型结果"]
+        if partial_plan and partial_base_run:
             return {
                 "sample_key": sample_key,
                 "sample_name": record.get("sample_name") or sample_name,
@@ -1706,22 +1824,37 @@ class SampleLibraryManager:
         }
 
     def _resolve_fasta_pipeline_runtime(self) -> dict[str, Any]:
+        app_root = Path(__file__).resolve().parent.parent
         pipeline_env = str(os.environ.get("NM_FASTA_PIPELINE_ENV") or "nm_fasta_pipeline").strip() or "nm_fasta_pipeline"
         explicit_python = str(os.environ.get("NM_FASTA_PIPELINE_PYTHON") or "").strip()
-        conda_bin = shutil.which("conda") or "/opt/homebrew/Caskroom/mambaforge/base/bin/conda"
-        conda_base = Path(conda_bin).expanduser().resolve().parents[1] if Path(conda_bin).expanduser().exists() else Path("/opt/homebrew/Caskroom/mambaforge/base")
+        conda_bin = os.environ.get("NM_CONDA_BIN") or shutil.which("conda") or shutil.which("mamba") or ""
+        conda_base = (
+            Path(conda_bin).expanduser().resolve().parents[1]
+            if conda_bin and Path(conda_bin).expanduser().is_file()
+            else Path(os.environ.get("NM_CONDA_ROOT", "/opt/conda")).expanduser()
+        )
         env_prefix = Path(os.environ.get("NM_FASTA_PIPELINE_PREFIX") or conda_base / "envs" / pipeline_env).expanduser()
         env_python = Path(explicit_python).expanduser() if explicit_python else env_prefix / "bin" / "python"
         if env_python.is_file():
             python_command = [str(env_python)]
             env_bin = str(env_prefix / "bin")
-        elif Path(conda_bin).expanduser().is_file():
+        elif conda_bin and Path(conda_bin).expanduser().is_file():
             python_command = [str(Path(conda_bin).expanduser()), "run", "--no-capture-output", "-n", pipeline_env, "python"]
             env_bin = ""
         else:
             python_command = [sys.executable]
             env_bin = ""
-        env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "NM_FASTA_PIPELINE_ENV": pipeline_env}
+        env = {
+            **os.environ,
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "NM_FASTA_PIPELINE_ENV": pipeline_env,
+            "SHELL": "/bin/bash",
+        }
+        python_path_entries = [str(app_root)]
+        existing_python_path = env.get("PYTHONPATH", "")
+        if existing_python_path:
+            python_path_entries.append(existing_python_path)
+        env["PYTHONPATH"] = os.pathsep.join(python_path_entries)
         if env_bin:
             env["CONDA_PREFIX"] = str(env_prefix)
             env["CONDA_DEFAULT_ENV"] = pipeline_env
@@ -1733,6 +1866,7 @@ class SampleLibraryManager:
             "python_command": python_command,
             "python": python_command[-1] if python_command else "",
             "env": env,
+            "app_root": str(app_root),
         }
 
     def _collect_fasta_software_versions(self, runtime: dict[str, Any]) -> dict[str, Any]:
@@ -1762,17 +1896,49 @@ class SampleLibraryManager:
         return versions
 
     def _build_fasta_analysis_context(self, *, fasta_path: Path, skip_serotype: bool) -> dict[str, Any]:
+        def static_fingerprint(path: Path) -> dict[str, Any]:
+            cache_key = _path_fingerprint_cache_key(path)
+            if cache_key is None:
+                return _path_fingerprint(path)
+            cache = getattr(self, "_path_fingerprint_cache", None)
+            if not isinstance(cache, dict):
+                cache = {}
+            cached = cache.get(cache_key)
+            if isinstance(cached, dict):
+                return dict(cached)
+            fingerprint = _path_fingerprint(path)
+            cache[cache_key] = dict(fingerprint)
+            setattr(self, "_path_fingerprint_cache", cache)
+            return fingerprint
+
         runtime = self._resolve_fasta_pipeline_runtime()
         delivery_root = Path(os.environ.get("NM_FASTA_DELIVERY_ROOT") or FASTA_ONLY_DELIVERY_ROOT).expanduser()
         pubmlst_index = Path(os.environ.get("NM_PUBMLST_BLAST_INDEX") or FASTA_ONLY_PUBMLST_BLAST_INDEX).expanduser()
+        cgmlst_profiles = Path(
+            os.environ.get("NM_CGMLST_V3_PROFILES")
+            or Path(__file__).resolve().parent.parent / "bigsdb.txt"
+        ).expanduser()
         pipeline_script = Path(__file__).resolve().parent / "pipeline" / "run_nm_fasta_pipeline.py"
+        serotype_runner = Path(__file__).resolve().parent / "pipeline" / "run_nm_serotype.py"
+        meningotype_env_name = str(os.environ.get("NM_MENINGOTYPE_ENV") or "meningotype").strip() or "meningotype"
+        meningotype_prefix = Path(
+            os.environ.get("NM_MENINGOTYPE_PREFIX")
+            or Path(os.environ.get("NM_CONDA_ROOT", "/opt/conda")).expanduser() / "envs" / meningotype_env_name
+        ).expanduser()
+        checkm2_env_name = str(os.environ.get("NM_CHECKM2_ENV") or "checkm2").strip() or "checkm2"
+        checkm2_prefix = Path(
+            os.environ.get("NM_CHECKM2_PREFIX")
+            or Path(os.environ.get("NM_CONDA_ROOT", "/opt/conda")).expanduser() / "envs" / checkm2_env_name
+        ).expanduser()
+        checkm2_bin = Path(os.environ.get("NM_CHECKM2_BIN", str(checkm2_prefix / "bin" / "checkm2"))).expanduser()
+        checkm2_db = Path(str(os.environ.get("NM_CHECKM2_DB") or os.environ.get("CHECKM2DB") or "")).expanduser()
         delivery_resources = {
-            "delivery_root": _path_fingerprint(delivery_root),
-            "nm_ref_fasta": _path_fingerprint(Path(os.environ.get("NM_REF_FASTA", str(delivery_root / "database" / "NMref" / "ref.fna")))),
-            "nm_ref_gff": _path_fingerprint(Path(os.environ.get("NM_REF_GFF", str(delivery_root / "database" / "NMref" / "genomic.gff")))),
-            "vfdb_meta": _path_fingerprint(Path(os.environ.get("META_VF_META_TABLE", str(delivery_root / "database" / "vfdb" / "VFs_meta.tsv")))),
-            "card_sequences": _path_fingerprint(Path(os.environ.get("META_CARD_SEQUENCES", str(delivery_root / "database" / "card" / "sequences")))),
-            "nm_amr_site_table": _path_fingerprint(Path(os.environ.get("NM_AMR_SITE_TABLE", str(delivery_root / "database" / "NM_mutate" / "neisseria_meningitidis_snp_amr_associations_literature_updated.csv")))),
+            "delivery_root": static_fingerprint(delivery_root),
+            "nm_ref_fasta": static_fingerprint(Path(os.environ.get("NM_REF_FASTA", str(delivery_root / "database" / "NMref" / "ref.fna")))),
+            "nm_ref_gff": static_fingerprint(Path(os.environ.get("NM_REF_GFF", str(delivery_root / "database" / "NMref" / "genomic.gff")))),
+            "vfdb_meta": static_fingerprint(Path(os.environ.get("META_VF_META_TABLE", str(delivery_root / "database" / "vfdb" / "VFs_meta.tsv")))),
+            "card_sequences": static_fingerprint(Path(os.environ.get("META_CARD_SEQUENCES", str(delivery_root / "database" / "card" / "sequences")))),
+            "nm_amr_site_table": static_fingerprint(Path(os.environ.get("NM_AMR_SITE_TABLE", str(delivery_root / "database" / "NM_mutate" / "neisseria_meningitidis_snp_amr_associations_literature_updated.csv")))),
         }
         software_versions = self._collect_fasta_software_versions(runtime)
         signature_payload = {
@@ -1781,9 +1947,28 @@ class SampleLibraryManager:
             "skip_serotype": bool(skip_serotype),
             "pipeline_steps": FASTA_ONLY_STEP_PLAN,
             "pipeline_module": FASTA_ONLY_PIPELINE_MODULE,
-            "pipeline_script": _path_fingerprint(pipeline_script),
-            "manager_script": _path_fingerprint(Path(__file__)),
-            "pubmlst_blast_index": _path_fingerprint(pubmlst_index),
+            "pipeline_script": static_fingerprint(pipeline_script),
+            "serotype_runner": static_fingerprint(serotype_runner),
+            "meningotype_env": {
+                "env_name": meningotype_env_name,
+                "prefix": str(meningotype_prefix),
+                "python": static_fingerprint(meningotype_prefix / "bin" / "python"),
+                "meningotype": static_fingerprint(meningotype_prefix / "bin" / "meningotype"),
+                "blastn": static_fingerprint(meningotype_prefix / "bin" / "blastn"),
+                "blastx": static_fingerprint(meningotype_prefix / "bin" / "blastx"),
+                "mlst": static_fingerprint(meningotype_prefix / "bin" / "mlst"),
+                "isPcr": static_fingerprint(meningotype_prefix / "bin" / "isPcr"),
+            },
+            "checkm2_env": {
+                "enabled": str(os.environ.get("NM_CHECKM2_ENABLED", "1")).strip(),
+                "env_name": checkm2_env_name,
+                "prefix": str(checkm2_prefix),
+                "checkm2": static_fingerprint(checkm2_bin),
+                "database": static_fingerprint(checkm2_db) if str(checkm2_db) != "." else {"path": "", "exists": False},
+            },
+            "manager_script": static_fingerprint(Path(__file__)),
+            "pubmlst_blast_index": static_fingerprint(pubmlst_index),
+            "cgmlst_v3_profiles": static_fingerprint(cgmlst_profiles),
             "delivery_resources": delivery_resources,
             "software_versions": {
                 name: {
@@ -1831,6 +2016,12 @@ class SampleLibraryManager:
             payload["returncode"] = completed.returncode
             payload["stdout_tail"] = (completed.stdout or "")[-4000:]
             payload["stderr_tail"] = (completed.stderr or "")[-4000:]
+        pubmlst_stats_path = output_dir / "pubmlst_exact_prefilter_stats.json"
+        if pubmlst_stats_path.is_file():
+            try:
+                payload["pubmlst_exact_prefilter"] = json.loads(pubmlst_stats_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                pass
         provenance_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         return provenance_path
 
@@ -1889,7 +2080,19 @@ class SampleLibraryManager:
             "output_dir": output_dir.resolve(),
             "provenance_path": provenance_path.resolve() if provenance_path.exists() else provenance_path,
             "log_path": log_path.resolve() if log_path.exists() else log_path,
+            "returncode": provenance_payload.get("returncode"),
         }
+
+    def _is_reusable_fasta_analysis_marker(self, marker: dict[str, Any]) -> bool:
+        output_dir = marker.get("output_dir")
+        if not isinstance(output_dir, Path) or not output_dir.is_dir():
+            return False
+        returncode = marker.get("returncode")
+        if returncode not in (None, "", 0, "0"):
+            return False
+        signature_payload = marker.get("signature_payload") if isinstance(marker.get("signature_payload"), dict) else {}
+        require_serotype = not bool(signature_payload.get("skip_serotype"))
+        return self._has_reusable_fasta_analysis_output(output_dir, require_serotype=require_serotype)
 
     def _fasta_analysis_mismatch_details(
         self,
@@ -1943,7 +2146,7 @@ class SampleLibraryManager:
             analysis_context
             and metadata_output_text
             and metadata_output.is_dir()
-            and _metadata_value(record, "analysis_status") in {"completed", "skipped_unchanged"}
+            and _metadata_value(record, "analysis_status") == "completed"
         ):
             repaired = self._repair_missing_fasta_analysis_provenance(
                 record=record,
@@ -1955,33 +2158,38 @@ class SampleLibraryManager:
                 return repaired
         if (
             _metadata_value(record, "analysis_signature") == signature
-            and _metadata_value(record, "analysis_status") in {"completed", "skipped_unchanged"}
+            and _metadata_value(record, "analysis_status") == "completed"
             and metadata_output.is_dir()
         ):
-            return {
+            marker = {
+                "signature": signature,
+                "semantic_signature": semantic_signature,
+                "signature_payload": analysis_context.get("signature_payload") if isinstance((analysis_context or {}).get("signature_payload"), dict) else {},
                 "output_dir": metadata_output.resolve(),
                 "provenance_path": metadata_provenance,
                 "log_path": metadata_log,
             }
+            if self._is_reusable_fasta_analysis_marker(marker):
+                return marker
         if (
             semantic_signature
-            and _metadata_value(record, "analysis_status") in {"completed", "skipped_unchanged"}
+            and _metadata_value(record, "analysis_status") == "completed"
             and metadata_output.is_dir()
             and metadata_provenance.is_file()
         ):
             marker = self._read_fasta_analysis_marker(metadata_provenance)
-            if marker.get("semantic_signature") == semantic_signature:
+            if marker.get("semantic_signature") == semantic_signature and self._is_reusable_fasta_analysis_marker(marker):
                 return marker
 
         index_path = run_root / "fasta_only_latest.json"
         if index_path.is_file():
             marker = self._read_fasta_analysis_marker(index_path)
-            if marker.get("signature") == signature or (semantic_signature and marker.get("semantic_signature") == semantic_signature):
+            if self._is_reusable_fasta_analysis_marker(marker) and (marker.get("signature") == signature or (semantic_signature and marker.get("semantic_signature") == semantic_signature)):
                 return marker
 
         for provenance_path in sorted(run_root.glob("*/fasta_only_provenance.json"), key=lambda path: path.stat().st_mtime, reverse=True):
             marker = self._read_fasta_analysis_marker(provenance_path)
-            if marker.get("signature") == signature or (semantic_signature and marker.get("semantic_signature") == semantic_signature):
+            if self._is_reusable_fasta_analysis_marker(marker) and (marker.get("signature") == signature or (semantic_signature and marker.get("semantic_signature") == semantic_signature)):
                 return marker
         return None
 
@@ -1999,17 +2207,8 @@ class SampleLibraryManager:
         log_path = Path(log_text).expanduser() if log_text else output_dir / "sample_database_analysis.log"
         if provenance_path.is_file() and log_path.is_file():
             return None
-        collected = self._collect_pipeline_result(output_dir)
-        has_reusable_output = any(
-            collected.get(key)
-            for key in (
-                "assemble_result_path",
-                "mlst_result_path",
-                "pubmlst_allele_best_path",
-                "amr_mutation_result_path",
-            )
-        )
-        if not has_reusable_output:
+        require_serotype = not bool((analysis_context.get("signature_payload") or {}).get("skip_serotype"))
+        if not self._has_reusable_fasta_analysis_output(output_dir, require_serotype=require_serotype):
             return None
         log_path.parent.mkdir(parents=True, exist_ok=True)
         if not log_path.is_file():
@@ -2065,7 +2264,7 @@ class SampleLibraryManager:
         if (
             metadata_output_text
             and metadata_output.is_dir()
-            and _metadata_value(record, "analysis_status") in {"completed", "skipped_unchanged"}
+            and _metadata_value(record, "analysis_status") == "completed"
         ):
             return {
                 "output_dir": metadata_output.resolve(),
@@ -2075,27 +2274,121 @@ class SampleLibraryManager:
         index_path = run_root / "fasta_only_latest.json"
         if index_path.is_file():
             marker = self._read_fasta_analysis_marker(index_path)
-            if marker:
+            output_dir = marker.get("output_dir") if marker else None
+            if marker and isinstance(output_dir, Path) and self._has_reusable_fasta_analysis_output(output_dir, require_serotype=False):
                 return marker
         if run_root.is_dir():
             for provenance_path in sorted(run_root.glob("*/fasta_only_provenance.json"), key=lambda path: path.stat().st_mtime, reverse=True):
                 marker = self._read_fasta_analysis_marker(provenance_path)
-                if marker:
+                output_dir = marker.get("output_dir") if marker else None
+                if marker and isinstance(output_dir, Path) and self._has_reusable_fasta_analysis_output(output_dir, require_serotype=False):
                     return marker
         return None
+
+    def _has_reusable_fasta_analysis_output(self, output_dir: Path, *, require_serotype: bool = False) -> bool:
+        if not output_dir.is_dir():
+            return False
+        collected = self._collect_pipeline_result(output_dir)
+        has_core_output = any(
+            collected.get(key)
+            for key in (
+                "assemble_result_path",
+                "mlst_result_path",
+                "pubmlst_allele_best_path",
+                "amr_mutation_result_path",
+            )
+        )
+        if not has_core_output:
+            return False
+        if require_serotype and not self._has_reusable_serotype_output(output_dir):
+            return False
+        return True
+
+    def _has_reusable_serotype_output(self, output_dir: Path) -> bool:
+        for path in self._candidate_serotype_result_paths(output_dir):
+            if self._serotype_result_is_reusable(path):
+                return True
+        return False
+
+    def _candidate_serotype_result_paths(self, output_dir: Path) -> list[Path]:
+        paths = sorted(output_dir.rglob("*_serotype_result.tsv"))
+        primary: list[Path] = []
+        secondary: list[Path] = []
+        for path in paths:
+            parts = set(path.parts)
+            if {"staramr_result", "hits"}.intersection(parts):
+                secondary.append(path)
+                continue
+            parent = path.parent
+            if parent.parent.name == "fastq_analysis":
+                primary.append(path)
+            else:
+                secondary.append(path)
+        return [*primary, *secondary]
+
+    def _serotype_result_is_reusable(self, path: Path) -> bool:
+        rows = _read_tsv_dicts(path)
+        if not rows:
+            return False
+        for row in rows:
+            note = _first_value([row], ("注释", "note", "message", "error"))
+            if "meningotype 未生成结果" in note:
+                continue
+            serogroup = _first_value([row], ("SEROGROUP", "血清型", "血清群", "serotype", "serogroup"))
+            if self._looks_like_serotype_error(serogroup):
+                continue
+            if serogroup and serogroup.strip() not in {"", "-", "NA", "N/A", "nan", "None"}:
+                return True
+            for key in ("MLST", "PorA", "FetA", "PorB", "fHbp", "NHBA", "BAST", "ctrA"):
+                value = str(row.get(key) or "").strip()
+                if value and value not in {"-", "NA", "N/A", "nan", "None"} and not self._looks_like_serotype_error(value):
+                    return True
+        return False
+
+    @staticmethod
+    def _looks_like_serotype_error(value: str) -> bool:
+        text = str(value or "").strip().lower()
+        return bool(text) and (
+            text.startswith("error:")
+            or "check file exists" in text
+            or "traceback" in text
+            or "no such file" in text
+        )
+
+    def _needs_serotype_refresh(self, output_dir: Path, analysis_context: dict[str, Any]) -> bool:
+        signature_payload = analysis_context.get("signature_payload") if isinstance(analysis_context.get("signature_payload"), dict) else {}
+        if bool(signature_payload.get("skip_serotype")):
+            return False
+        if not self._has_reusable_fasta_analysis_output(output_dir, require_serotype=False):
+            return False
+        return not self._has_reusable_serotype_output(output_dir)
 
     def _build_partial_rerun_plan(self, mismatch_details: list[str]) -> list[str]:
         normalized = [str(item or "").strip() for item in mismatch_details if str(item or "").strip()]
         if not normalized:
             return []
-        script_changed = "FASTA 分析脚本 run_nm_fasta_pipeline.py 已变化" in normalized
-        if script_changed:
+        ignorable_pipeline_markers = {
+            "FASTA 分析脚本 run_nm_fasta_pipeline.py 已变化",
+            "分析步骤定义变化",
+        }
+        cgmlst_changed = "cgMLST v3 Profile 表变化" in normalized
+        checkm2_changed = "CheckM2 完整性/污染率分析配置变化" in normalized
+        if cgmlst_changed or checkm2_changed:
+            normalized = [
+                item for item in normalized
+                if item not in ignorable_pipeline_markers
+            ]
+        elif "FASTA 分析脚本 run_nm_fasta_pipeline.py 已变化" in normalized:
             normalized = [item for item in normalized if item != "FASTA 分析脚本 run_nm_fasta_pipeline.py 已变化"]
             if not normalized:
                 return ["pubmlst_only"]
         supported = {
             "PubMLST BLAST 索引变化": "pubmlst_only",
+            "cgMLST v3 Profile 表变化": "cgmlst_only",
             "耐药位点判读表变化": "amr_site_only",
+            "血清型分析脚本 run_nm_serotype.py 已变化": "serotype_only",
+            "血清型分析环境变化": "serotype_only",
+            "CheckM2 完整性/污染率分析配置变化": "checkm2_only",
         }
         plan: list[str] = []
         for item in normalized:
@@ -2109,15 +2402,21 @@ class SampleLibraryManager:
     def _partial_rerun_reason(self, plan: list[str]) -> str:
         labels = {
             "pubmlst_only": "PubMLST locus/allele 命中",
+            "cgmlst_only": "cgMLST v3 分型",
             "amr_site_only": "耐药位点补充判读",
+            "serotype_only": "血清群/型鉴定",
+            "checkm2_only": "CheckM2 完整性/污染率",
         }
         parts = [labels[item] for item in plan if item in labels]
-        return f"仅 {'、'.join(parts)} 相关资源变化，将局部重跑对应步骤" if parts else "检测到可局部重跑的步骤"
+        return f"仅因{'、'.join(parts)}相关资源变化，将局部重跑对应步骤" if parts else "检测到可局部重跑的步骤"
 
     def _partial_rerun_detail(self, plan: list[str]) -> str:
         labels = {
             "pubmlst_only": "刷新 PubMLST allele 命中结果",
+            "cgmlst_only": "基于现有 allele 命中刷新 cgMLST v3 结果",
             "amr_site_only": "刷新耐药位点判读结果",
+            "serotype_only": "刷新血清型鉴定结果",
+            "checkm2_only": "刷新 CheckM2 完整性/污染率",
         }
         parts = [labels[item] for item in plan if item in labels]
         return f"将复用现有 fasta_only 输出，只局部更新：{'、'.join(parts)}" if parts else "将复用现有输出执行局部更新"
@@ -2147,8 +2446,34 @@ class SampleLibraryManager:
                 )
                 commands.extend(result.get("commands") or [])
                 returncode = max(returncode, int(result.get("returncode") or 0))
+            elif step == "cgmlst_only":
+                result = self._rerun_cgmlst_only_step(
+                    output_dir=output_dir,
+                    stdout_buffer=stdout_buffer,
+                    stderr_buffer=stderr_buffer,
+                )
+                commands.extend(result.get("commands") or [])
+                returncode = max(returncode, int(result.get("returncode") or 0))
             elif step == "amr_site_only":
                 result = self._rerun_amr_site_only_step(output_dir=output_dir, analysis_context=analysis_context, stdout_buffer=stdout_buffer, stderr_buffer=stderr_buffer)
+                commands.extend(result.get("commands") or [])
+                returncode = max(returncode, int(result.get("returncode") or 0))
+            elif step == "serotype_only":
+                result = self._rerun_serotype_only_step(
+                    output_dir=output_dir,
+                    thread=thread,
+                    stdout_buffer=stdout_buffer,
+                    stderr_buffer=stderr_buffer,
+                )
+                commands.extend(result.get("commands") or [])
+                returncode = max(returncode, int(result.get("returncode") or 0))
+            elif step == "checkm2_only":
+                result = self._rerun_checkm2_only_step(
+                    output_dir=output_dir,
+                    thread=thread,
+                    stdout_buffer=stdout_buffer,
+                    stderr_buffer=stderr_buffer,
+                )
                 commands.extend(result.get("commands") or [])
                 returncode = max(returncode, int(result.get("returncode") or 0))
 
@@ -2221,6 +2546,31 @@ class SampleLibraryManager:
             returncode = 1
         return {"returncode": returncode, "commands": [command], "target_loci": target_loci}
 
+    def _rerun_cgmlst_only_step(
+        self,
+        *,
+        output_dir: Path,
+        stdout_buffer: io.StringIO,
+        stderr_buffer: io.StringIO,
+    ) -> dict[str, Any]:
+        from .pipeline.run_nm_fasta_pipeline import run_nm_cgmlst_v3_typing
+
+        command = ["partial-rerun", "cgmlst-only", "-o", str(output_dir)]
+        hits_paths = sorted(output_dir.rglob("*.pubmlst_allele_hits.tsv"))
+        if not hits_paths:
+            stderr_buffer.write("cgMLST v3 局部刷新未找到已有 PubMLST allele 命中结果。\n")
+            return {"returncode": 1, "commands": [command]}
+        try:
+            with contextlib.redirect_stdout(stdout_buffer), contextlib.redirect_stderr(stderr_buffer):
+                outputs = run_nm_cgmlst_v3_typing(output_dir.resolve(), hits_paths=hits_paths)
+            if not outputs:
+                stderr_buffer.write("cgMLST v3 局部刷新未生成结果文件。\n")
+                return {"returncode": 1, "commands": [command]}
+        except Exception as exc:
+            stderr_buffer.write(str(exc) + "\n")
+            return {"returncode": 1, "commands": [command]}
+        return {"returncode": 0, "commands": [command]}
+
     def _current_pubmlst_incremental_loci(self, analysis_context: dict[str, Any]) -> list[str]:
         signature_payload = analysis_context.get("signature_payload") if isinstance(analysis_context.get("signature_payload"), dict) else {}
         pubmlst_payload = signature_payload.get("pubmlst_blast_index") if isinstance(signature_payload.get("pubmlst_blast_index"), dict) else {}
@@ -2277,6 +2627,147 @@ class SampleLibraryManager:
             returncode = 1
         return {"returncode": returncode, "commands": commands}
 
+    def _rerun_checkm2_only_step(
+        self,
+        *,
+        output_dir: Path,
+        thread: int,
+        stdout_buffer: io.StringIO,
+        stderr_buffer: io.StringIO,
+    ) -> dict[str, Any]:
+        from .pipeline.run_nm_fasta_pipeline import _run_checkm2_quality
+
+        command = ["partial-rerun", "checkm2-only", "-o", str(output_dir), "-t", str(max(1, int(thread or 1)))]
+        fastq_root = output_dir / "fastq_analysis"
+        sample_dirs = [path for path in sorted(fastq_root.iterdir()) if path.is_dir()] if fastq_root.is_dir() else []
+        if not sample_dirs:
+            stderr_buffer.write("CheckM2 局部刷新未找到 fastq_analysis 样本目录。\n")
+            return {"returncode": 1, "commands": [command]}
+
+        returncode = 0
+        original_cwd = Path.cwd()
+        for sample_dir in sample_dirs:
+            final_fasta = sample_dir / f"{sample_dir.name}.final.fasta"
+            if not final_fasta.is_file():
+                candidates = sorted(sample_dir.glob("*.final.fasta"))
+                final_fasta = candidates[0] if candidates else final_fasta
+            if not final_fasta.is_file():
+                stderr_buffer.write(f"{sample_dir.name}: 未找到 *.final.fasta，无法刷新 CheckM2。\n")
+                returncode = 1
+                continue
+
+            try:
+                os.chdir(sample_dir)
+                result = _run_checkm2_quality(sample_dir.name, final_fasta.resolve(), int(thread or 1))
+            except Exception as exc:
+                stderr_buffer.write(f"{sample_dir.name}: CheckM2 局部刷新失败: {exc}\n")
+                returncode = 1
+                continue
+            finally:
+                os.chdir(original_cwd)
+
+            status = str(result.get("status") or "")
+            completeness = str(result.get("completeness") or "").strip()
+            contamination = str(result.get("contamination") or "").strip()
+            if status != "completed" or not completeness or not contamination:
+                stderr_buffer.write(f"{sample_dir.name}: CheckM2 未得到可回填的完整性/污染率，status={status or '-'}。\n")
+                returncode = 1
+                continue
+
+            assemble_path = sample_dir / f"{sample_dir.name}.assemble.result.tsv"
+            if not assemble_path.is_file():
+                assemble_candidates = sorted(sample_dir.glob("*.assemble.result.tsv"))
+                assemble_path = assemble_candidates[0] if assemble_candidates else assemble_path
+            if not assemble_path.is_file():
+                stderr_buffer.write(f"{sample_dir.name}: 未找到 assemble.result.tsv，无法回填 CheckM2 结果。\n")
+                returncode = 1
+                continue
+
+            rows = []
+            with assemble_path.open("r", encoding="utf-8-sig", errors="replace", newline="") as handle:
+                reader = csv.DictReader(handle, delimiter="\t")
+                fieldnames = list(reader.fieldnames or [])
+                for column in ("污染率", "完整性"):
+                    if column not in fieldnames:
+                        fieldnames.append(column)
+                for row in reader:
+                    row["污染率"] = contamination
+                    row["完整性"] = completeness
+                    rows.append(row)
+            if not rows:
+                stderr_buffer.write(f"{sample_dir.name}: assemble.result.tsv 为空，无法回填 CheckM2 结果。\n")
+                returncode = 1
+                continue
+            with assemble_path.open("w", encoding="utf-8", newline="") as handle:
+                writer = csv.DictWriter(handle, delimiter="\t", fieldnames=fieldnames, extrasaction="ignore")
+                writer.writeheader()
+                writer.writerows(rows)
+            stdout_buffer.write(f"{sample_dir.name}: CheckM2 完整性={completeness}, 污染率={contamination}\n")
+
+        return {"returncode": returncode, "commands": [command]}
+
+    def _rerun_serotype_only_step(
+        self,
+        *,
+        output_dir: Path,
+        thread: int,
+        stdout_buffer: io.StringIO,
+        stderr_buffer: io.StringIO,
+    ) -> dict[str, Any]:
+        from .pipeline.run_nm_serotype import parse_serotype_summary, resolve_env_prefix_from_settings, run_meningotype
+
+        fastq_root = output_dir / "fastq_analysis"
+        final_fasta_paths: list[Path] = []
+        if fastq_root.is_dir():
+            for sample_dir in sorted(path for path in fastq_root.iterdir() if path.is_dir()):
+                named_fasta = sample_dir / f"{sample_dir.name}.final.fasta"
+                if named_fasta.is_file():
+                    final_fasta_paths.append(named_fasta)
+                else:
+                    final_fasta_paths.extend(sorted(sample_dir.glob("*.final.fasta")))
+        else:
+            final_fasta_paths = sorted(output_dir.glob("*.final.fasta"))
+        if not final_fasta_paths:
+            stderr_buffer.write("血清型局部刷新未找到 *.final.fasta。\n")
+            return {"returncode": 1, "commands": [["partial-rerun", "serotype-only", "-o", str(output_dir)]]}
+
+        env_prefix = resolve_env_prefix_from_settings()
+        commands: list[list[str]] = []
+        returncode = 0
+        for final_fasta in final_fasta_paths:
+            name = final_fasta.name
+            sample_prefix = final_fasta.with_name(name[:-len(".final.fasta")] if name.endswith(".final.fasta") else final_fasta.stem)
+            output_path = sample_prefix.with_name(f"{sample_prefix.name}_serotype_result.tsv")
+            command = [
+                str(env_prefix / "bin" / "python"),
+                "-m",
+                "sample_database_app.pipeline.run_nm_serotype",
+                "-i",
+                str(final_fasta),
+                "-o",
+                str(output_path),
+                "-t",
+                str(max(1, min(int(thread or 6), 32))),
+            ]
+            commands.append(command)
+            try:
+                code = run_meningotype(final_fasta.resolve(), output_path.resolve(), env_prefix, int(thread or 1))
+            except Exception as exc:
+                stderr_buffer.write(f"{final_fasta}: {exc}\n")
+                returncode = 1
+                continue
+            summary = parse_serotype_summary(output_path)
+            stdout_buffer.write(
+                f"{final_fasta.name}: serotype returncode={code}, SEROGROUP={summary.get('SEROGROUP', '-')}\n"
+            )
+            if code != 0 or not summary or self._looks_like_serotype_error(str(summary.get("SEROGROUP") or "")):
+                if output_path.is_file():
+                    stderr_buffer.write(f"{output_path}: 血清型局部刷新未得到有效 SEROGROUP。\n")
+                else:
+                    stderr_buffer.write(f"{output_path}: 血清型局部刷新未生成结果文件。\n")
+                returncode = 1
+        return {"returncode": returncode, "commands": commands}
+
     def _run_fasta_pipeline(
         self,
         *,
@@ -2306,7 +2797,7 @@ class SampleLibraryManager:
         env = runtime.get("env") if isinstance(runtime.get("env"), dict) else os.environ.copy()
         completed = subprocess.run(
             command,
-            cwd=str(self.store.project_root.parent.parent),
+            cwd=str(runtime.get("app_root") or Path(__file__).resolve().parent.parent),
             env=env,
             text=True,
             capture_output=True,
@@ -2320,6 +2811,8 @@ class SampleLibraryManager:
                     f"NM_FASTA_PIPELINE_PYTHON={python_command[-1] if python_command else ''}",
                     f"CONDA_PREFIX={env.get('CONDA_PREFIX', '')}",
                     f"ANALYSIS_SIGNATURE={analysis_context.get('signature', '')}",
+                    f"PYTHONPATH={env.get('PYTHONPATH', '')}",
+                    f"SHELL={env.get('SHELL', '')}",
                     f"PATH={env.get('PATH', '')}",
                     "",
                     "STDOUT:",
@@ -2380,14 +2873,15 @@ class SampleLibraryManager:
             result["mlst_st"] = _first_value(rows, ("序列分型(ST)", "ST", "mlst_st"))
             result["mlst_species_name"] = _first_value(rows, ("物种信息", "species", "scheme"))
 
-        serotype_path = next(iter(sorted(output_dir.rglob("*_serotype_result.tsv"))), None)
+        serotype_path = next(iter(self._candidate_serotype_result_paths(output_dir)), None)
         if serotype_path:
             rows = _read_tsv_dicts(serotype_path)
             result["serotype_result_path"] = str(serotype_path)
-            result["serotype_result"] = _first_value(
+            serotype_result = _first_value(
                 rows,
                 ("SEROGROUP", "血清型", "血清群", "亚型预测", "serotype", "serogroup", "prediction", "result", "type"),
             )
+            result["serotype_result"] = "-" if self._looks_like_serotype_error(serotype_result) else serotype_result
 
         pubmlst_best_path = next(iter(sorted(output_dir.rglob("*.pubmlst_allele_best.tsv"))), None)
         if pubmlst_best_path:
@@ -2396,6 +2890,12 @@ class SampleLibraryManager:
             result["pubmlst_allele_best_path"] = str(pubmlst_best_path)
             result["pubmlst_allele_count"] = len(informative_rows)
             result["pubmlst_allele_hits"] = _summarize_pubmlst_allele_rows(informative_rows)
+
+        cgmlst_path = next(iter(sorted(output_dir.rglob("*.cgmlst_v3_result.tsv"))), None)
+        if cgmlst_path:
+            rows = _read_tsv_dicts(cgmlst_path)
+            result["cgmlst_v3_result_path"] = str(cgmlst_path)
+            result["cgmlst_v3"] = rows[0] if rows else {}
 
         amr_call_path = next(iter(sorted(output_dir.rglob("*.neisseria_amr_calls.csv"))), None)
         if amr_call_path:
@@ -2427,7 +2927,7 @@ class SampleLibraryManager:
     def _nonempty_gene_rows(self, rows: list[dict[str, str]]) -> list[dict[str, str]]:
         filtered: list[dict[str, str]] = []
         for row in rows:
-            if _first_value([row], ("基因名称", "gene_name", "Gene", "GENE", "AMR Gene", "Virulence Gene")):
+            if _first_value([row], GENE_NAME_COLUMNS):
                 filtered.append(row)
         return filtered
 
@@ -2487,6 +2987,15 @@ class SampleLibraryManager:
             {"key": "analysis_pubmlst_allele_count", "label": "PubMLST allele命中数", "type": "number", "value": str(analysis_result.get("pubmlst_allele_count") or "")},
             {"key": "analysis_pubmlst_allele_hits", "label": "PubMLST allele命中", "type": "text", "value": str(analysis_result.get("pubmlst_allele_hits") or "")},
             {"key": "analysis_pubmlst_allele_best_path", "label": "PubMLST allele最佳命中文件", "type": "text", "value": str(analysis_result.get("pubmlst_allele_best_path") or "")},
+            {"key": "analysis_cgmlst_v3_cgst", "label": "cgMLST v3 cgST", "type": "text", "value": str((analysis_result.get("cgmlst_v3") or {}).get("cgST") or "")},
+            {"key": "analysis_cgmlst_v3_status", "label": "cgMLST v3 状态", "type": "text", "value": str((analysis_result.get("cgmlst_v3") or {}).get("status") or "")},
+            {"key": "analysis_cgmlst_v3_completion", "label": "cgMLST v3 完成率", "type": "number", "value": str((analysis_result.get("cgmlst_v3") or {}).get("completion_percent") or "")},
+            {"key": "analysis_cgmlst_v3_exact_loci", "label": "cgMLST v3 精确位点", "type": "number", "value": str((analysis_result.get("cgmlst_v3") or {}).get("exact_loci") or "")},
+            {"key": "analysis_cgmlst_v3_missing_loci", "label": "cgMLST v3 缺失位点", "type": "number", "value": str((analysis_result.get("cgmlst_v3") or {}).get("missing_loci") or "")},
+            {"key": "analysis_cgmlst_v3_ambiguous_loci", "label": "cgMLST v3 模糊位点", "type": "number", "value": str((analysis_result.get("cgmlst_v3") or {}).get("ambiguous_loci") or "")},
+            {"key": "analysis_cgmlst_v3_lincode", "label": "cgMLST v3 LINcode", "type": "text", "value": str((analysis_result.get("cgmlst_v3") or {}).get("LINcode") or "")},
+            {"key": "analysis_cgmlst_v3_clonal_complex", "label": "cgMLST v3 克隆群", "type": "text", "value": str((analysis_result.get("cgmlst_v3") or {}).get("clonal complex") or "")},
+            {"key": "analysis_cgmlst_v3_result_path", "label": "cgMLST v3 结果文件", "type": "text", "value": str(analysis_result.get("cgmlst_v3_result_path") or "")},
             {"key": "analysis_resistance_genes", "label": "分析耐药基因", "type": "text", "value": str(analysis_result.get("resistance_gene_hits") or "")},
             {"key": "analysis_resistance_genes_json", "label": "耐药基因JSON", "type": "json", "value": json.dumps(analysis_result.get("resistance_gene_hits_json") or [], ensure_ascii=False)},
             {"key": "analysis_amr_mutation_count", "label": "耐药突变数量", "type": "number", "value": str(analysis_result.get("amr_mutation_count") or "")},

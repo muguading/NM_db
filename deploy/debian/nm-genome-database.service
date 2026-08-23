@@ -1,0 +1,21 @@
+[Unit]
+Description=Neisseria meningitidis Genome Database
+After=network.target
+
+[Service]
+Type=simple
+User=nmdb
+Group=nmdb
+WorkingDirectory=/opt/nm-genome-database/app
+EnvironmentFile=/etc/nm-genome-database/nm-genome-database.env
+ExecStart=/opt/nm-genome-database/venv/bin/gunicorn --workers 1 --threads 4 --timeout 3600 --bind 127.0.0.1:5070 sample_database_app.app:app
+Restart=on-failure
+RestartSec=5
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/var/lib/nm-genome-database /var/log/nm-genome-database
+
+[Install]
+WantedBy=multi-user.target

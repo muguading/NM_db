@@ -1,0 +1,16 @@
+# 脑膜炎奈瑟基因组数据库安装位置配置
+#
+# 使用方式：
+# 1. 在安装 DEB 前创建 /etc/nm-genome-database/install.conf
+# 2. 写入 NM_DATA_ROOT 指向数据盘目录
+# 3. 再执行 sudo apt install ./nm-genome-database_<version>_all.deb
+#
+# 示例：
+#   sudo mkdir -p /etc/nm-genome-database
+#   echo 'NM_DATA_ROOT=/data/nm-genome-database' | sudo tee /etc/nm-genome-database/install.conf
+#
+# 注意：
+# - 必须使用绝对路径。
+# - 目录所在磁盘应提前挂载，并写入 /etc/fstab。
+# - 主程序仍安装在 /opt/nm-genome-database。
+NM_DATA_ROOT=/var/lib/nm-genome-database

@@ -1,0 +1,48 @@
+<section id="surveillance-insight-tab" class="tab-panel" data-main-panel>
+              <section class="panel database-panel ia-panel">
+                <div class="panel-head">
+                  <div>
+                    <p class="section-kicker">监测解读</p>
+                    <h2>监测态势与知识解释</h2>
+                    <p class="field-note">把样本结构、质量风险、分型知识和耐药解释放在同一个阅读路径里。</p>
+                  </div>
+                </div>
+                <div class="ia-subnav" role="tablist" aria-label="监测解读视图">
+                  <button class="ia-subnav-button active" type="button" data-ia-view="surveillance-overview-view">结果统计</button>
+                  <button class="ia-subnav-button" type="button" data-ia-view="knowledge-view">知识库</button>
+                </div>
+                <div id="surveillance-overview-view" class="ia-view-panel active">
+                  <div id="surveillance-overview-workspace">
+  <div id="database-monitor-panel" class="ia-mounted-legacy-panel">
+                    <section class="surveillance-screen database-surveillance-screen">
+                      <div class="surveillance-brief" id="database-surveillance-brief"></div>
+                      <div class="surveillance-kpis" id="database-surveillance-kpis"></div>
+                      <div class="database-table-shell">
+                        <div class="database-table-statebar">
+                          <span class="queue-table-state-pill">样本结构</span>
+                        </div>
+                        <div id="database-monitor-content" class="database-report-grid"></div>
+                      </div>
+                    </section>
+                  </div>
+</div>
+                </div>
+                <div id="knowledge-view" class="ia-view-panel">
+                  <div id="knowledge-workspace">
+  <section id="knowledge-base-tab" class="ia-mounted-legacy-panel">
+                <section class="panel database-panel knowledge-panel">
+                  <div class="panel-head">
+                    <div>
+                      <p id="knowledge-base-kicker" class="section-kicker">知识库资产</p>
+                      <h2 id="knowledge-base-heading">分型与耐药解释知识库</h2>
+                      <p id="knowledge-base-note" class="field-note">集中审视 NM 血清群、MLST ST/克隆复合群、PubMLST allele 参考库与耐药突变位点库，让分型结果不止能算出来，还能被解释。</p>
+                    </div>
+                  </div>
+                  <div id="knowledge-operation-result" class="operation-result-card hidden" aria-live="polite"></div>
+                  <div id="knowledge-base-content" class="knowledge-base-content"></div>
+                </section>
+              </section>
+</div>
+                </div>
+              </section>
+            </section>

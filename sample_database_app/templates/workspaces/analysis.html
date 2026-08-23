@@ -1,0 +1,114 @@
+<section id="analysis-visualization-tab" class="tab-panel" data-main-panel>
+              <section class="panel database-panel ia-panel">
+                <div class="panel-head">
+                  <div>
+                    <p class="section-kicker">分析与可视化</p>
+                    <h2>分析结果与可视化工作区</h2>
+                    <p class="field-note">从样本处置进入分析，从这里查看 FASTA 结果、进化树和基因邻域历史。</p>
+                  </div>
+                </div>
+                <div class="ia-subnav" role="tablist" aria-label="分析与可视化视图">
+                  <button class="ia-subnav-button active" type="button" data-ia-view="analysis-results-view">FASTA 结果</button>
+                  <button class="ia-subnav-button" type="button" data-ia-view="phylogeny-view">进化树</button>
+                  <button class="ia-subnav-button" type="button" data-ia-view="gene-neighborhood-view">基因邻域</button>
+                </div>
+                <div id="analysis-results-view" class="ia-view-panel active">
+                  <div id="analysis-results-workspace">
+                    <div id="analysis-results-list" class="analysis-results-list">
+                      <div class="database-empty-state compact">正在等待样本列表加载。</div>
+                    </div>
+                  
+  <div id="database-analysis-detail-inline" class="ia-mounted-legacy-panel">
+                      <div class="database-analysis-detail-head">
+                        <div>
+                          <p class="section-kicker">FASTA 分析结果</p>
+                          <h3>样本分析结果</h3>
+                          <p class="field-note">读取该样本最新 fasta-only 目录，汇总分型、耐药毒力、MGE 风险与组装质量。</p>
+                        </div>
+                        <button id="database-analysis-detail-back" class="sample-result-back-button" type="button">返回样本列表</button>
+                      </div>
+                      <div id="database-analysis-detail-content" class="database-analysis-result-content">
+                        <div class="database-empty-state compact">选择样本后显示分析结果。</div>
+                      </div>
+                    </div>
+</div>
+                </div>
+                <div id="phylogeny-view" class="ia-view-panel">
+                  <div id="phylogeny-workspace">
+  <section id="phylogeny-tab" class="ia-mounted-legacy-panel">
+                <section class="panel database-panel">
+                  <div class="panel-head">
+                    <div>
+                      <p id="database-phylogeny-kicker" class="section-kicker">进化树</p>
+                      <h2 id="database-phylogeny-heading">进化树结果</h2>
+                      <p id="database-phylogeny-note" class="field-note">集中管理已生成的进化树，打开树预览或下载 Newick 与元数据。</p>
+                    </div>
+                    <button id="refresh-tree-runs" class="ghost-button" type="button">刷新结果</button>
+                  </div>
+                  <div id="database-tree-job-list" class="database-tree-job-list hidden" aria-live="polite"></div>
+                  <div class="database-history-toolbar" aria-label="进化树结果筛选">
+                    <label>
+                      <span>搜索</span>
+                      <input id="tree-run-search" type="search" placeholder="树名称、locus、方法">
+                    </label>
+                    <label>
+                      <span>类型</span>
+                      <select id="tree-run-filter">
+                        <option value="all">全部结果</option>
+                        <option value="ml">最大似然树</option>
+                        <option value="mst">最小生成树</option>
+                        <option value="locus">Locus 模式</option>
+                        <option value="whole_genome">全基因组模式</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div id="database-tree-history-list" class="database-tree-history-list database-tree-history-page">
+                    <div class="database-tree-history-empty">历史结果将在打开本页后自动显示。</div>
+                  </div>
+                </section>
+              </section>
+</div>
+                </div>
+                <div id="gene-neighborhood-view" class="ia-view-panel">
+                  <div id="gene-neighborhood-workspace">
+  <section id="gene-neighborhood-tab" class="ia-mounted-legacy-panel">
+                <section class="panel database-panel">
+                  <div class="panel-head">
+                    <div>
+                      <p id="database-gene-neighborhood-kicker" class="section-kicker">基因邻域</p>
+                      <h2 id="database-gene-neighborhood-heading">基因邻域结果</h2>
+                      <p id="database-gene-neighborhood-note" class="field-note">集中管理已生成的基因邻域图，查看基因簇比较结果或导出图像。</p>
+                    </div>
+                    <div class="modal-head-actions database-head-actions">
+                      <button id="export-gene-neighborhood-svg" class="ghost-button" type="button" disabled>导出 SVG</button>
+                      <button id="export-gene-neighborhood-png" class="ghost-button" type="button" disabled>导出 PNG</button>
+                      <button id="refresh-gene-neighborhood-runs" class="ghost-button" type="button">刷新结果</button>
+                    </div>
+                  </div>
+                  <div id="database-gene-neighborhood-result" class="gene-neighborhood-result">
+                    <div class="database-empty-state compact">从样本列表勾选样本并点击“基因邻域”创建分析；完成后结果会显示在这里。</div>
+                  </div>
+                  <div class="database-history-toolbar" aria-label="基因邻域结果筛选">
+                    <label>
+                      <span>搜索</span>
+                      <input id="gene-run-search" type="search" placeholder="图标题、中心基因、样本">
+                    </label>
+                    <label>
+                      <span>状态</span>
+                      <select id="gene-run-status-filter">
+                        <option value="all">全部状态</option>
+                        <option value="completed">完成</option>
+                        <option value="running">运行中</option>
+                        <option value="failed">失败</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div id="database-gene-neighborhood-history-list" class="database-tree-history-list database-tree-history-page">
+                    <div class="database-tree-history-empty">还没有基因邻域结果。</div>
+                  </div>
+                </section>
+              </section>
+</div>
+                </div>
+              </section>
+            </section>

@@ -98,6 +98,9 @@
         color: #405d84;
         background: #f3f7fc;
       }
+      .mobile-tree-toolbar {
+        display: none;
+      }
       .tree-workbench {
         display: grid;
         grid-template-columns: minmax(0, 1fr) minmax(300px, 320px);
@@ -402,6 +405,184 @@
         .tree-canvas-wrap { height: 68vh; }
         .tree-side { max-height: 42vh; }
       }
+      @media (max-width: 720px) {
+        body {
+          background: #eef3f8;
+        }
+        .tree-shell {
+          min-height: 100dvh;
+          grid-template-rows: auto minmax(0, 1fr);
+        }
+        .tree-topbar {
+          position: sticky;
+          top: 0;
+          z-index: 20;
+          display: grid;
+          grid-template-columns: minmax(0, 1fr);
+          gap: 10px;
+          padding: calc(10px + env(safe-area-inset-top)) 10px 10px;
+          box-shadow: 0 8px 18px rgba(31, 66, 103, 0.08);
+        }
+        .tree-title {
+          gap: 4px;
+        }
+        .tree-title span:first-child {
+          font-size: 0.68rem;
+          letter-spacing: 0.05em;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+        .tree-title h1 {
+          font-size: 1rem;
+          line-height: 1.18;
+          overflow-wrap: anywhere;
+        }
+        .tree-title > span:not(:first-child) {
+          font-size: 0.76rem;
+          font-weight: 850;
+        }
+        .tree-params {
+          flex-wrap: nowrap;
+          gap: 5px;
+          overflow-x: auto;
+          padding-bottom: 1px;
+          -webkit-overflow-scrolling: touch;
+        }
+        .tree-params b {
+          flex: 0 0 auto;
+          min-height: 24px;
+          padding: 0 8px;
+          font-size: 0.68rem;
+        }
+        .tree-actions {
+          display: none;
+        }
+        .mobile-tree-toolbar {
+          display: grid;
+          grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr);
+          gap: 6px;
+          width: 100%;
+        }
+        .mobile-tree-toolbar a,
+        .mobile-tree-toolbar button,
+        .mobile-tree-toolbar summary {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          min-width: 0;
+          min-height: 34px;
+          padding: 0 6px;
+          border: 1px solid var(--line);
+          border-radius: 9px;
+          background: #ffffff;
+          color: var(--ink);
+          font-size: 0.72rem;
+          font-weight: 850;
+          font-family: inherit;
+          text-decoration: none;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          cursor: pointer;
+        }
+        .mobile-tree-toolbar .primary {
+          border-color: var(--accent);
+          background: var(--accent);
+          color: #ffffff;
+        }
+        .mobile-tree-toolbar details {
+          position: relative;
+          min-width: 0;
+        }
+        .mobile-tree-toolbar summary {
+          list-style: none;
+        }
+        .mobile-tree-toolbar summary::-webkit-details-marker {
+          display: none;
+        }
+        .mobile-tree-menu {
+          position: absolute;
+          right: 0;
+          top: calc(100% + 6px);
+          z-index: 30;
+          display: grid;
+          gap: 6px;
+          width: min(210px, 82vw);
+          padding: 8px;
+          border: 1px solid var(--line);
+          border-radius: 12px;
+          background: #ffffff;
+          box-shadow: 0 14px 34px rgba(31, 66, 103, 0.18);
+        }
+        .mobile-tree-toolbar details:not([open]) .mobile-tree-menu {
+          display: none;
+        }
+        .mobile-tree-menu a,
+        .mobile-tree-menu button {
+          justify-content: flex-start;
+          width: 100%;
+          padding: 0 10px;
+        }
+        .tree-workbench {
+          display: grid;
+          gap: 10px;
+          height: auto;
+          min-height: calc(100dvh - 170px);
+          padding: 10px 10px calc(18px + env(safe-area-inset-bottom));
+          overflow: visible;
+        }
+        .tree-card {
+          border-radius: 12px;
+          box-shadow: 0 8px 22px rgba(31, 66, 103, 0.07);
+        }
+        .tree-canvas-wrap {
+          height: min(58dvh, 430px);
+          min-height: 360px;
+          overscroll-behavior: contain;
+          -webkit-overflow-scrolling: touch;
+          background:
+            linear-gradient(90deg, rgba(255,255,255,0.98), rgba(255,255,255,0)) left / 18px 100% no-repeat,
+            #ffffff;
+        }
+        .tree-canvas-wrap svg {
+          max-width: none;
+        }
+        .leaf-label {
+          font-size: 11px;
+          font-weight: 850;
+        }
+        .leaf-guide {
+          stroke-width: 1.1;
+          stroke-dasharray: 4 5;
+        }
+        .branch {
+          stroke-width: 1.45;
+        }
+        .tree-side {
+          max-height: none;
+          height: auto;
+          display: block;
+        }
+        .tree-side-head {
+          padding: 10px;
+        }
+        .tree-side-head > span {
+          display: block;
+          margin-top: 2px;
+          line-height: 1.35;
+        }
+        .annotation-panel {
+          margin-top: 8px;
+        }
+        .annotation-panel:not([open]) .annotation-controls {
+          display: none;
+        }
+        .typing-summary {
+          max-height: 36dvh;
+          padding: 10px;
+        }
+      }
     </style>
   </head>
   <body>
@@ -426,6 +607,19 @@
           <button id="export-tree-png" type="button">导出 PNG</button>
           <a class="primary" href="{{ newick_url }}">下载 Newick</a>
           <a href="{{ metadata_url }}">下载元数据</a>
+        </div>
+        <div class="mobile-tree-toolbar" aria-label="手机树预览操作">
+          <a href="{{ return_url }}">返回</a>
+          <button id="mobile-toggle-tree-layout" class="primary" type="button">圆形树</button>
+          <details>
+            <summary>导出</summary>
+            <div class="mobile-tree-menu">
+              <button type="button" data-mobile-export-tree-svg>导出 SVG</button>
+              <button type="button" data-mobile-export-tree-png>导出 PNG</button>
+              <a class="primary" href="{{ newick_url }}">下载 Newick</a>
+              <a href="{{ metadata_url }}">下载元数据</a>
+            </div>
+          </details>
         </div>
       </header>
       <section class="tree-workbench">
@@ -507,6 +701,7 @@
       let treeLayoutMode = loadTreeLayoutMode();
       const loadedAnnotationFields = new Set(Object.keys(METADATA?.[0] || {}));
       let annotationValueRequest = Promise.resolve();
+      const isMobileTreeViewport = () => window.matchMedia?.("(max-width: 720px)")?.matches === true;
 
       function parseNewick(text) {
         const source = String(text || "").trim();
@@ -573,8 +768,9 @@
           return;
         }
         const canvas = svg.closest(".tree-canvas-wrap");
-        const availableWidth = Math.max(760, canvas?.clientWidth || 760);
-        const availableHeight = Math.max(520, canvas?.clientHeight || window.innerHeight - 128);
+        const mobileViewport = isMobileTreeViewport();
+        const availableWidth = Math.max(mobileViewport ? 620 : 760, canvas?.clientWidth || 760);
+        const availableHeight = Math.max(mobileViewport ? 360 : 520, canvas?.clientHeight || window.innerHeight - 128);
         const minRowHeight = Math.max(22, annotationStyle.size + 6);
         const rowHeight = Math.max(minRowHeight, Math.min(38, Math.floor((availableHeight - 80) / Math.max(leaves.length, 1))));
         const shouldUseCircular = treeLayoutMode === "circular";
@@ -582,26 +778,26 @@
           renderCircularTree(root, leaves, { maxValue, maxDepth, useDistance, metaByTreeId, colorMaps, svg, availableWidth, availableHeight });
           return;
         }
-        renderRectangularTree(root, leaves, { maxValue, maxDepth, useDistance, metaByTreeId, colorMaps, svg, availableWidth, rowHeight });
+        renderRectangularTree(root, leaves, { maxValue, maxDepth, useDistance, metaByTreeId, colorMaps, svg, availableWidth, rowHeight, mobileViewport });
       }
 
       function renderRectangularTree(root, leaves, context) {
-        const { maxValue, maxDepth, useDistance, metaByTreeId, colorMaps, svg, availableWidth, rowHeight } = context;
-        const headerHeight = annotationColumns.length ? 54 : 44;
+        const { maxValue, maxDepth, useDistance, metaByTreeId, colorMaps, svg, availableWidth, rowHeight, mobileViewport } = context;
+        const headerHeight = annotationColumns.length ? (mobileViewport ? 44 : 54) : 38;
         leaves.forEach((node, index) => { node.y = index * rowHeight + headerHeight; });
         refreshInternalY(root);
-        const longestLabelWidth = Math.max(...leaves.map((node) => String(node.name || "").length * 6.2), 140);
-        const labelWidth = Math.max(260, longestLabelWidth + 110);
-        const square = annotationStyle.size;
+        const longestLabelWidth = Math.max(...leaves.map((node) => String(mobileViewport ? compactTreeLeafLabel(node.name) : node.name || "").length * (mobileViewport ? 7 : 6.2)), 120);
+        const labelWidth = mobileViewport ? Math.max(210, Math.min(300, longestLabelWidth + 72)) : Math.max(260, longestLabelWidth + 110);
+        const square = mobileViewport ? Math.max(10, Math.min(16, annotationStyle.size - 2)) : annotationStyle.size;
         const columnGap = Math.max(4, Math.round(square * 0.28));
         const annotationWidth = Math.max(0, annotationColumns.length * (square + columnGap));
-        const width = Math.max(availableWidth, 560 + labelWidth + annotationWidth);
+        const width = Math.max(availableWidth, (mobileViewport ? 330 : 560) + labelWidth + annotationWidth);
         const height = Math.max(220, leaves.length * rowHeight + headerHeight + 50);
-        const left = 32;
-        const top = 24;
-        const treeWidth = Math.max(280, width - labelWidth - left - 48);
-        const labelColumnX = left + treeWidth + 18;
-        const matrixX = Math.ceil(labelColumnX + longestLabelWidth + 18);
+        const left = mobileViewport ? 18 : 32;
+        const top = mobileViewport ? 18 : 24;
+        const treeWidth = mobileViewport ? Math.max(145, Math.min(170, width - labelWidth - left - 34)) : Math.max(280, width - labelWidth - left - 48);
+        const labelColumnX = left + treeWidth + (mobileViewport ? 12 : 18);
+        const matrixX = Math.ceil(labelColumnX + longestLabelWidth + (mobileViewport ? 12 : 18));
         const matrixLabelY = top + leaves[0].y - square / 2 - 6;
         function x(node) {
           return left + branchRatio(node, { maxValue, maxDepth, useDistance }) * treeWidth;
@@ -619,9 +815,10 @@
           if (!node.children.length) {
             const meta = metaByTreeId.get(node.name) || {};
             const y = node.y + top;
-            parts.push(`<circle class="leaf-dot" cx="${x(node)}" cy="${node.y + top}" r="5"></circle>`);
+            parts.push(`<circle class="leaf-dot" cx="${x(node)}" cy="${node.y + top}" r="${mobileViewport ? 4 : 5}"></circle>`);
             parts.push(`<line class="leaf-guide" x1="${x(node) + 7}" y1="${y}" x2="${labelColumnX - 10}" y2="${y}"></line>`);
-            parts.push(`<text class="leaf-label" x="${labelColumnX}" y="${y + 4}">${escapeHtml(node.name)}</text>`);
+            const labelText = mobileViewport ? compactTreeLeafLabel(node.name) : node.name;
+            parts.push(`<text class="leaf-label" x="${labelColumnX}" y="${y + 4}"><title>${escapeHtml(node.name)}</title>${escapeHtml(labelText)}</text>`);
             annotationColumns.forEach((column, index) => {
               const value = annotationValue(meta, column.key);
               const color = colorFor(column.key, value, colorMaps);
@@ -639,6 +836,12 @@
       function annotationHeadSvg(label, number, x, y) {
         const fullLabel = String(label || "");
         return `<text class="annotation-head" x="${x}" y="${y}" text-anchor="middle"><title>${escapeHtml(`${number}. ${fullLabel}`)}</title>${escapeHtml(number)}</text>`;
+      }
+
+      function compactTreeLeafLabel(value) {
+        const label = String(value || "").trim();
+        if (!label) return "";
+        return label.replace(/_(GCF|GCA)_.+$/i, "").replace(/\\s+$/, "") || label;
       }
 
       function annotationMarkerSvg(x, y, size, color) {
@@ -1114,11 +1317,19 @@
         document.getElementById("toggle-tree-layout")?.addEventListener("click", () => {
           updateTreeLayoutMode(treeLayoutMode === "circular" ? "rectangular" : "circular");
         });
+        document.getElementById("mobile-toggle-tree-layout")?.addEventListener("click", () => {
+          updateTreeLayoutMode(treeLayoutMode === "circular" ? "rectangular" : "circular");
+        });
         document.getElementById("export-tree-svg")?.addEventListener("click", () => {
           const svgText = serializeTreeSvg();
           downloadBlob(new Blob([svgText], { type: "image/svg+xml;charset=utf-8" }), `${safeFilename(EXPORT_BASENAME)}.svg`);
         });
         document.getElementById("export-tree-png")?.addEventListener("click", exportTreePng);
+        document.querySelector("[data-mobile-export-tree-svg]")?.addEventListener("click", () => {
+          const svgText = serializeTreeSvg();
+          downloadBlob(new Blob([svgText], { type: "image/svg+xml;charset=utf-8" }), `${safeFilename(EXPORT_BASENAME)}.svg`);
+        });
+        document.querySelector("[data-mobile-export-tree-png]")?.addEventListener("click", exportTreePng);
       }
 
       function loadTreeLayoutMode() {
@@ -1139,13 +1350,15 @@
       }
 
       function renderTreeLayoutButton() {
-        const button = document.getElementById("toggle-tree-layout");
-        if (!button) return;
         const isCircular = treeLayoutMode === "circular";
-        button.textContent = isCircular ? "矩形树" : "圆形树";
-        button.classList.toggle("is-active", isCircular);
-        button.setAttribute("aria-pressed", isCircular ? "true" : "false");
-        button.title = isCircular ? "切换为矩形树" : "切换为圆形树";
+        ["toggle-tree-layout", "mobile-toggle-tree-layout"].forEach((id) => {
+          const button = document.getElementById(id);
+          if (!button) return;
+          button.textContent = isCircular ? "矩形树" : "圆形树";
+          button.classList.toggle("is-active", isCircular);
+          button.setAttribute("aria-pressed", isCircular ? "true" : "false");
+          button.title = isCircular ? "切换为矩形树" : "切换为圆形树";
+        });
       }
 
       function serializeTreeSvg() {

@@ -13,4 +13,4 @@ fi
 
 cd "$APP_DIR"
 echo "启动样本数据库独立版：http://127.0.0.1:${PORT}"
-PORT="$PORT" PYTHONDONTWRITEBYTECODE=1 "$PYTHON" -m sample_database_app.app
+SAMPLE_DB_HOST="${SAMPLE_DB_HOST:-127.0.0.1}" SAMPLE_DB_DEBUG="${SAMPLE_DB_DEBUG:-0}" PORT="$PORT" PYTHONDONTWRITEBYTECODE=1 "$PYTHON" -m sample_database_app.app

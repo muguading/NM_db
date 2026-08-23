@@ -15,20 +15,105 @@ from .pubmlst_knowledge import DEFAULT_ROOT as PUBMLST_ROOT
 from .pubmlst_knowledge import safe_filename
 
 
-EXTRA_TOOL_DIRS = [
-    "/opt/homebrew/Caskroom/mambaforge/base/envs/nm_fasta_pipeline/bin",
-    "/opt/homebrew/Caskroom/mambaforge/base/bin",
-    "/opt/homebrew/bin",
-    "/usr/local/bin",
-    str(Path.home() / "mambaforge" / "bin"),
-    str(Path.home() / "miniforge3" / "bin"),
-    str(Path.home() / "miniconda3" / "bin"),
-    str(Path.home() / "anaconda3" / "bin"),
-]
+def _extra_tool_dirs() -> list[str]:
+    candidates: list[Path] = []
+    fasta_prefix = os.environ.get("NM_FASTA_PIPELINE_PREFIX", "").strip()
+    if fasta_prefix:
+        candidates.append(Path(fasta_prefix).expanduser() / "bin")
+    conda_root = Path(os.environ.get("NM_CONDA_ROOT", "/opt/nm-genome-database/micromamba")).expanduser()
+    candidates.extend(
+        [
+            conda_root / "envs" / "nm_fasta_pipeline" / "bin",
+            conda_root / "bin",
+            Path("/usr/local/bin"),
+            Path.home() / "mambaforge" / "envs" / "nm_fasta_pipeline" / "bin",
+            Path.home() / "miniforge3" / "envs" / "nm_fasta_pipeline" / "bin",
+            Path.home() / "miniconda3" / "envs" / "nm_fasta_pipeline" / "bin",
+            Path.home() / "anaconda3" / "envs" / "nm_fasta_pipeline" / "bin",
+            Path.home() / "mambaforge" / "bin",
+            Path.home() / "miniforge3" / "bin",
+            Path.home() / "miniconda3" / "bin",
+            Path.home() / "anaconda3" / "bin",
+        ]
+    )
+    seen: set[str] = set()
+    resolved: list[str] = []
+    for path in candidates:
+        text = str(path)
+        if text in seen:
+            continue
+        seen.add(text)
+        resolved.append(text)
+    return resolved
 
 
 class TreeBuildCancelled(Exception):
     """Raised when the user cancels a running tree build."""
+
+
+def preview_phylogenetic_tree_inputs(
+    records: list[dict[str, Any]],
+    *,
+    mode: str,
+    method: str = "ml",
+    locus: str = "",
+    mst_distance_source: str = "locus_sequence",
+) -> dict[str, Any]:
+    mode = str(mode or "whole_genome").strip()
+    method = str(method or "ml").strip()
+    locus = str(locus or "").strip()
+    selected_count = len(records)
+    eligible: list[dict[str, str]] = []
+    skipped: list[dict[str, str]] = []
+
+    if mode == "locus":
+        if not locus:
+            return {
+                "ok": False,
+                "selected_count": selected_count,
+                "eligible_count": 0,
+                "reason": "按 locus 建树必须填写 locus 名称",
+                "eligible_samples": [],
+                "skipped_samples": [],
+            }
+        allele_fasta = _locus_allele_fasta_path(locus)
+        allele_sequences = _read_fasta_dict(allele_fasta) if allele_fasta.is_file() else {}
+        requires_sequence = method == "ml" or str(mst_distance_source or "locus_sequence") == "locus_sequence"
+        for record in records:
+            sample_name = str(record.get("sample_name") or record.get("sample_key") or "").strip()
+            allele_id = _locus_allele_for_record(record, locus)
+            if not allele_id:
+                skipped.append({"sample": sample_name, "reason": f"未找到 {locus} allele best-hit"})
+                continue
+            sequence = _allele_sequence_for_locus(allele_sequences, locus, allele_id) if requires_sequence else "profile"
+            if requires_sequence and not sequence:
+                skipped.append({"sample": sample_name, "reason": f"{locus}_{allele_id} 缺少 allele 序列"})
+                continue
+            eligible.append({"sample": sample_name, "allele": allele_id})
+        reason = f"Locus {locus} 可用于建树的样本为 {len(eligible)} 个"
+    else:
+        for record in records:
+            sample_name = str(record.get("sample_name") or record.get("sample_key") or "").strip()
+            fasta = Path(str(record.get("final_fasta_path") or "")).expanduser()
+            if fasta.is_file():
+                eligible.append({"sample": sample_name, "fasta": str(fasta)})
+            else:
+                skipped.append({"sample": sample_name, "reason": "缺少 final fasta"})
+        reason = f"全基因组可用于建树的样本为 {len(eligible)} 个"
+
+    ok = len(eligible) >= 3
+    return {
+        "ok": ok,
+        "selected_count": selected_count,
+        "eligible_count": len(eligible),
+        "skipped_count": len(skipped),
+        "reason": reason if ok else f"{reason}，少于 3 个",
+        "eligible_samples": eligible[:20],
+        "skipped_samples": skipped[:20],
+        "mode": mode,
+        "method": method,
+        "locus": locus,
+    }
 
 
 def build_phylogenetic_tree(
@@ -605,7 +690,7 @@ def _resolve_executable(label: str, *, env_var: str, aliases: list[str]) -> str:
         if found:
             return found
 
-    for directory in EXTRA_TOOL_DIRS:
+    for directory in _extra_tool_dirs():
         base = Path(directory).expanduser()
         for alias in aliases:
             candidate = base / alias
@@ -615,7 +700,7 @@ def _resolve_executable(label: str, *, env_var: str, aliases: list[str]) -> str:
 
 
 def _missing_tool_message(command_label: str, env_var: str) -> str:
-    searched = "、".join(EXTRA_TOOL_DIRS[:3])
+    searched = "、".join(_extra_tool_dirs()[:3])
     return f"未找到 {command_label}，无法构建最大似然树。请把可执行文件加入 PATH，或设置 {env_var}。已额外检查：{searched}"
 
 
@@ -751,10 +836,7 @@ def _star_newick(sample_names: list[str]) -> str:
 
 
 def _write_locus_fasta(records: list[dict[str, Any]], output: Path, locus: str) -> list[str]:
-    locus_safe = safe_filename(locus)
-    allele_fasta = PUBMLST_ROOT / "blast" / "normalized_fasta" / f"{locus_safe}.fasta"
-    if not allele_fasta.is_file():
-        allele_fasta = PUBMLST_ROOT / "alleles" / f"{locus_safe}.fasta"
+    allele_fasta = _locus_allele_fasta_path(locus)
     if not allele_fasta.is_file():
         raise FileNotFoundError(f"未找到 locus allele FASTA: {locus}")
     allele_sequences = _read_fasta_dict(allele_fasta)
@@ -772,6 +854,14 @@ def _write_locus_fasta(records: list[dict[str, Any]], output: Path, locus: str) 
             _write_wrapped(handle, sequence)
             included.append(sample_name)
     return included
+
+
+def _locus_allele_fasta_path(locus: str) -> Path:
+    locus_safe = safe_filename(locus)
+    allele_fasta = PUBMLST_ROOT / "blast" / "normalized_fasta" / f"{locus_safe}.fasta"
+    if not allele_fasta.is_file():
+        allele_fasta = PUBMLST_ROOT / "alleles" / f"{locus_safe}.fasta"
+    return allele_fasta
 
 
 def _allele_sequence_for_locus(allele_sequences: dict[str, str], locus: str, allele_id: str) -> str:
@@ -793,14 +883,42 @@ def _allele_sequence_for_locus(allele_sequences: dict[str, str], locus: str, all
 
 def _locus_allele_for_record(record: dict[str, Any], locus: str) -> str:
     metadata = _metadata_map(record)
+    candidate_paths: list[Path] = []
     best_path = Path(str(metadata.get("analysis_pubmlst_allele_best_path") or "")).expanduser()
-    if not best_path.is_file():
-        return ""
+    if best_path.is_file():
+        candidate_paths.append(best_path)
+    discovered = _discover_pubmlst_allele_best_path(record)
+    if discovered.is_file() and discovered not in candidate_paths:
+        candidate_paths.append(discovered)
+    for path in candidate_paths:
+        allele = _read_locus_allele_from_best_path(path, locus)
+        if allele:
+            return allele
+    return ""
+
+
+def _read_locus_allele_from_best_path(best_path: Path, locus: str) -> str:
     with best_path.open("r", encoding="utf-8", errors="replace", newline="") as handle:
         for row in csv.DictReader(handle, delimiter="\t"):
             if str(row.get("locus") or "").strip().lower() == str(locus).strip().lower():
                 return str(row.get("allele") or "").strip()
     return ""
+
+
+def _discover_pubmlst_allele_best_path(record: dict[str, Any]) -> Path:
+    analysis_root = Path(os.environ.get("SAMPLE_DB_DATA_ROOT", str(PUBMLST_ROOT.parent.parent))).expanduser() / "analysis_runs"
+    candidates = [
+        str(record.get("sample_name") or "").strip(),
+        str(record.get("genome_id") or "").strip(),
+        str(record.get("sample_key") or "").strip().split("::")[-1],
+    ]
+    for name in [item for item in candidates if item]:
+        direct = analysis_root / name
+        if direct.is_dir():
+            matches = sorted(direct.rglob("*.pubmlst_allele_best.tsv"), key=lambda path: path.stat().st_mtime, reverse=True)
+            if matches:
+                return matches[0]
+    return Path("")
 
 
 def _metadata_map(record: dict[str, Any]) -> dict[str, Any]:

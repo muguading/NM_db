@@ -7,11 +7,26 @@ dependencies:
   - python=3.10
   - pip
   - pandas
+  - xlsxwriter
   - numpy
   - biopython
   - openpyxl
   - seqkit
   - prokka
+  - hmmer
+  - infernal
+  - any2fasta
+  - transtermhp
+  - ziggypep
+  - pyrodigal
+  - taxonkit
+  - coloredlogs
+  - humanfriendly
+  - gitpython
+  - gitdb
+  - smmap
+  - openjdk
+  - tbl2asn-forever
   - samtools
   - bedtools
   - abricate
@@ -25,8 +40,15 @@ dependencies:
   - mosdepth
   - bcftools
   - blast
+  - iqtree
+  - mafft
+  - grapetree
+  - snippy
+  - freebayes
+  - parallel
   - barrnap
   - aragorn
   - prodigal
   - perl
   - perl-bioperl
+  - perl-xml-simple

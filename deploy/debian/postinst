@@ -1,0 +1,150 @@
+#!/bin/sh
+set -eu
+
+APP_ROOT=/opt/nm-genome-database
+CONFIG_ROOT=/etc/nm-genome-database
+LOG_ROOT=/var/log/nm-genome-database
+SERVICE_USER=nmdb
+DEFAULT_DATA_ROOT=/var/lib/nm-genome-database
+INSTALL_CONFIG="$CONFIG_ROOT/install.conf"
+
+sed_escape() {
+  printf '%s\n' "$1" | sed 's/[\/&]/\\&/g'
+}
+
+if [ -f "$INSTALL_CONFIG" ]; then
+  . "$INSTALL_CONFIG"
+fi
+DATA_ROOT="${NM_DATA_ROOT:-${DATA_ROOT:-$DEFAULT_DATA_ROOT}}"
+case "$DATA_ROOT" in
+  /*) ;;
+  *) echo "NM_DATA_ROOT 必须是绝对路径: $DATA_ROOT" >&2; exit 1 ;;
+esac
+
+if ! getent group "$SERVICE_USER" >/dev/null; then
+  addgroup --system "$SERVICE_USER"
+fi
+if ! getent passwd "$SERVICE_USER" >/dev/null; then
+  adduser --system --ingroup "$SERVICE_USER" --home "$DATA_ROOT" --no-create-home --shell /usr/sbin/nologin "$SERVICE_USER"
+fi
+
+install -d -m 0750 -o "$SERVICE_USER" -g "$SERVICE_USER" \
+  "$DATA_ROOT/data" "$DATA_ROOT/databases" "$DATA_ROOT/backups" "$LOG_ROOT"
+install -d -m 0750 -o root -g "$SERVICE_USER" "$CONFIG_ROOT"
+
+# 将旧版独立 delivery 目录合并到统一的 databases 资源目录。
+old_pipeline="$DATA_ROOT/delivery/neisseria_meningitidis_pipeline"
+pipeline_root="$DATA_ROOT/databases/neisseria_meningitidis_pipeline"
+if [ -d "$old_pipeline" ]; then
+  install -d -m 0750 -o "$SERVICE_USER" -g "$SERVICE_USER" "$pipeline_root"
+  cp -a "$old_pipeline/." "$pipeline_root/"
+  rm -rf "$DATA_ROOT/delivery"
+fi
+
+if [ ! -f "$CONFIG_ROOT/nm-genome-database.env" ]; then
+  secret="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+  password="$(python3 -c 'import secrets,string; chars=string.ascii_letters+string.digits; print("".join(secrets.choice(chars) for _ in range(20)))')"
+  sed -e "s/REPLACE_WITH_RANDOM_SECRET/$secret/" -e "s/REPLACE_WITH_ADMIN_PASSWORD/$password/" \
+    "$APP_ROOT/share/nm-genome-database.env" > "$CONFIG_ROOT/nm-genome-database.env"
+  old_escaped="$(sed_escape "$DEFAULT_DATA_ROOT")"
+  new_escaped="$(sed_escape "$DATA_ROOT")"
+  sed -i "s/$old_escaped/$new_escaped/g" "$CONFIG_ROOT/nm-genome-database.env"
+  chown root:"$SERVICE_USER" "$CONFIG_ROOT/nm-genome-database.env"
+  chmod 0640 "$CONFIG_ROOT/nm-genome-database.env"
+  credentials=/root/nm-genome-database-initial-credentials.txt
+  printf 'URL: http://<服务器IP>/\n用户 ID: admin\n初始密码: %s\n' "$password" > "$credentials"
+  chmod 0600 "$credentials"
+else
+  old_escaped="$(sed_escape "$DEFAULT_DATA_ROOT")"
+  new_escaped="$(sed_escape "$DATA_ROOT")"
+  sed -i "s/$old_escaped/$new_escaped/g" "$CONFIG_ROOT/nm-genome-database.env"
+  if ! grep -q '^SAMPLE_DB_SECRET=' "$CONFIG_ROOT/nm-genome-database.env"; then
+    secret="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+    printf 'SAMPLE_DB_SECRET=%s\n' "$secret" >> "$CONFIG_ROOT/nm-genome-database.env"
+  elif grep -q '^SAMPLE_DB_SECRET=REPLACE_WITH_RANDOM_SECRET$' "$CONFIG_ROOT/nm-genome-database.env"; then
+    secret="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+    sed -i "s/^SAMPLE_DB_SECRET=REPLACE_WITH_RANDOM_SECRET$/SAMPLE_DB_SECRET=$secret/" "$CONFIG_ROOT/nm-genome-database.env"
+  elif grep -q '^SAMPLE_DB_SECRET=sample-db-local-dev$' "$CONFIG_ROOT/nm-genome-database.env"; then
+    secret="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+    sed -i "s/^SAMPLE_DB_SECRET=sample-db-local-dev$/SAMPLE_DB_SECRET=$secret/" "$CONFIG_ROOT/nm-genome-database.env"
+  fi
+  if ! grep -q '^SAMPLE_DB_SESSION_DAYS=' "$CONFIG_ROOT/nm-genome-database.env"; then
+    printf 'SAMPLE_DB_SESSION_DAYS=30\n' >> "$CONFIG_ROOT/nm-genome-database.env"
+  fi
+  if ! grep -q '^SAMPLE_DB_SESSION_COOKIE_NAME=' "$CONFIG_ROOT/nm-genome-database.env"; then
+    printf 'SAMPLE_DB_SESSION_COOKIE_NAME=nm_genome_database_session_v2\n' >> "$CONFIG_ROOT/nm-genome-database.env"
+  elif grep -q '^SAMPLE_DB_SESSION_COOKIE_NAME=nm_genome_database_session$' "$CONFIG_ROOT/nm-genome-database.env"; then
+    sed -i 's/^SAMPLE_DB_SESSION_COOKIE_NAME=nm_genome_database_session$/SAMPLE_DB_SESSION_COOKIE_NAME=nm_genome_database_session_v2/' "$CONFIG_ROOT/nm-genome-database.env"
+  fi
+  if ! grep -q '^PYTHONPATH=' "$CONFIG_ROOT/nm-genome-database.env"; then
+    printf 'PYTHONPATH=%s/app\n' "$APP_ROOT" >> "$CONFIG_ROOT/nm-genome-database.env"
+  fi
+  if ! grep -q '^PERL5LIB=' "$CONFIG_ROOT/nm-genome-database.env"; then
+    printf 'PERL5LIB=%s/micromamba/envs/nm_fasta_pipeline/lib/perl5/site_perl:%s/micromamba/envs/nm_fasta_pipeline/lib/perl5/vendor_perl\n' "$APP_ROOT" "$APP_ROOT" >> "$CONFIG_ROOT/nm-genome-database.env"
+  fi
+  if ! grep -q '^SHELL=' "$CONFIG_ROOT/nm-genome-database.env"; then
+    printf 'SHELL=/bin/bash\n' >> "$CONFIG_ROOT/nm-genome-database.env"
+  fi
+  if ! grep -q '^NM_MENINGOTYPE_ENV=' "$CONFIG_ROOT/nm-genome-database.env"; then
+    printf 'NM_MENINGOTYPE_ENV=meningotype\n' >> "$CONFIG_ROOT/nm-genome-database.env"
+  fi
+  if ! grep -q '^NM_MENINGOTYPE_PREFIX=' "$CONFIG_ROOT/nm-genome-database.env"; then
+    printf 'NM_MENINGOTYPE_PREFIX=%s/micromamba/envs/meningotype\n' "$APP_ROOT" >> "$CONFIG_ROOT/nm-genome-database.env"
+  fi
+  if ! grep -q '^IQTREE_PATH=' "$CONFIG_ROOT/nm-genome-database.env"; then
+    printf 'IQTREE_PATH=%s/micromamba/envs/nm_fasta_pipeline/bin/iqtree\n' "$APP_ROOT" >> "$CONFIG_ROOT/nm-genome-database.env"
+  fi
+  if ! grep -q '^MAFFT_PATH=' "$CONFIG_ROOT/nm-genome-database.env"; then
+    printf 'MAFFT_PATH=%s/micromamba/envs/nm_fasta_pipeline/bin/mafft\n' "$APP_ROOT" >> "$CONFIG_ROOT/nm-genome-database.env"
+  fi
+  if ! grep -q '^GRAPETREE_PATH=' "$CONFIG_ROOT/nm-genome-database.env"; then
+    printf 'GRAPETREE_PATH=%s/micromamba/envs/nm_fasta_pipeline/bin/grapetree\n' "$APP_ROOT" >> "$CONFIG_ROOT/nm-genome-database.env"
+  fi
+  if ! grep -q '^SNIPPY_PATH=' "$CONFIG_ROOT/nm-genome-database.env"; then
+    printf 'SNIPPY_PATH=%s/micromamba/envs/nm_fasta_pipeline/bin/snippy\n' "$APP_ROOT" >> "$CONFIG_ROOT/nm-genome-database.env"
+  fi
+  if ! grep -q '^SNIPPY_CORE_PATH=' "$CONFIG_ROOT/nm-genome-database.env"; then
+    printf 'SNIPPY_CORE_PATH=%s/micromamba/envs/nm_fasta_pipeline/bin/snippy-core\n' "$APP_ROOT" >> "$CONFIG_ROOT/nm-genome-database.env"
+  fi
+  old_delivery_escaped="$(sed_escape "$DATA_ROOT/delivery/neisseria_meningitidis_pipeline")"
+  new_pipeline_escaped="$(sed_escape "$DATA_ROOT/databases/neisseria_meningitidis_pipeline")"
+  sed -i \
+    "s/^NM_FASTA_DELIVERY_ROOT=$old_delivery_escaped$/NM_FASTA_DELIVERY_ROOT=$new_pipeline_escaped/" \
+    "$CONFIG_ROOT/nm-genome-database.env"
+fi
+
+printf 'NM_DATA_ROOT=%s\n' "$DATA_ROOT" > "$INSTALL_CONFIG"
+chown root:"$SERVICE_USER" "$INSTALL_CONFIG"
+chmod 0640 "$INSTALL_CONFIG"
+
+portal_python="$APP_ROOT/micromamba/envs/nm_portal/bin/python"
+if [ ! -x "$portal_python" ]; then
+  if python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null; then
+    portal_python=python3
+  else
+    echo "缺少 Python 3.10+ 运行环境。请先运行 deploy/install_runtime.sh。" >&2
+    exit 1
+  fi
+fi
+
+if [ ! -x "$APP_ROOT/venv/bin/python" ] || [ ! -x "$APP_ROOT/venv/bin/gunicorn" ]; then
+  rm -rf "$APP_ROOT/venv"
+  "$portal_python" -m venv "$APP_ROOT/venv"
+fi
+"$APP_ROOT/venv/bin/pip" install --upgrade pip
+"$APP_ROOT/venv/bin/pip" install -r "$APP_ROOT/app/deploy/requirements-production.txt"
+"$APP_ROOT/venv/bin/python" "$APP_ROOT/app/scripts/precompress_static_assets.py" "$APP_ROOT/app/sample_database_app/static"
+
+chown -R root:root "$APP_ROOT/app" "$APP_ROOT/share"
+chown -R "$SERVICE_USER:$SERVICE_USER" "$DATA_ROOT" "$LOG_ROOT"
+
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl daemon-reload
+  systemctl enable nm-genome-database.service >/dev/null 2>&1 || true
+  systemctl restart nm-genome-database.service >/dev/null 2>&1 || true
+  if command -v nginx >/dev/null 2>&1; then
+    nginx -t >/dev/null 2>&1 && systemctl reload nginx >/dev/null 2>&1 || true
+  fi
+fi
+
+exit 0

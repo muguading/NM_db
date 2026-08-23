@@ -1,0 +1,73 @@
+<aside id="app-sidebar" class="app-sidebar">
+            <div class="app-brand">
+              <p class="eyebrow">临床基因组工作台</p>
+            </div>
+
+            <div class="app-user-chip-wrap">
+              <span id="current-user-chip">用户加载中</span>
+            </div>
+
+            <button id="toggle-sidebar-button" class="sidebar-toggle-button" type="button" aria-expanded="true">
+              <span class="sidebar-toggle-icon material-symbols-outlined" aria-hidden="true">dock_to_left</span>
+              <span class="sidebar-toggle-copy">
+                <strong>收回导航</strong>
+                <small>切换侧边工作台</small>
+              </span>
+            </button>
+
+            <nav class="tab-bar app-nav" aria-label="主导航">
+              <button class="tab-button active app-nav-button" type="button" data-tab-target="database-tab">
+                <span class="app-nav-icon material-symbols-outlined" aria-hidden="true">database</span>
+                <span>
+                  <strong>样本处置</strong>
+                  <small>入库、筛选、分析与队列</small>
+                </span>
+              </button>
+              <button class="tab-button app-nav-button" type="button" data-tab-target="analysis-visualization-tab">
+                <span class="app-nav-icon material-symbols-outlined" aria-hidden="true">account_tree</span>
+                <span>
+                  <strong>分析与可视化</strong>
+                  <small>FASTA 结果、树与基因邻域</small>
+                </span>
+              </button>
+              <button class="tab-button app-nav-button" type="button" data-tab-target="surveillance-insight-tab">
+                <span class="app-nav-icon material-symbols-outlined" aria-hidden="true">biotech</span>
+                <span>
+                  <strong>监测解读</strong>
+                  <small>统计、风险与知识解释</small>
+                </span>
+              </button>
+              <button class="tab-button app-nav-button" type="button" data-tab-target="database-governance-tab">
+                <span class="app-nav-icon material-symbols-outlined" aria-hidden="true">verified_user</span>
+                <span>
+                  <strong>审核发布</strong>
+                  <small>提交、审核、版本与日志</small>
+                </span>
+              </button>
+              <button class="tab-button app-nav-button" type="button" data-tab-target="configuration-access-tab">
+                <span class="app-nav-icon material-symbols-outlined" aria-hidden="true">tune</span>
+                <span>
+                  <strong>配置与权限</strong>
+                  <small>字段模板、账号与机构</small>
+                </span>
+              </button>
+            </nav>
+
+            <section class="app-sidebar-note standalone-session-form account-session-panel" aria-label="当前登录账户">
+              <div class="account-card-head">
+                <span id="session-avatar" class="account-avatar" aria-hidden="true">A</span>
+                <div>
+                  <span class="account-card-label">当前账户</span>
+                  <strong id="session-username">加载中</strong>
+                  <small id="session-group">加载中</small>
+                </div>
+              </div>
+              <div class="account-access-strip">
+                <span id="session-role-badge" class="account-role-badge">加载中</span>
+                <span id="session-scope-note">正在读取权限</span>
+              </div>
+              <div class="account-actions-row">
+                <button id="logout-button" class="ghost-button account-logout-button" type="button">退出</button>
+              </div>
+            </section>
+          </aside>

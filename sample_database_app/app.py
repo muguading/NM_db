@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import csv
+import gzip
+import mimetypes
+import hashlib
 import io
 import json
 import os
@@ -12,13 +15,17 @@ import tempfile
 import threading
 import uuid
 import zipfile
+import secrets
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode, unquote
 
-from flask import Flask, Response, jsonify, redirect, render_template, request, send_file, send_from_directory, session, url_for
+from flask import Flask, Response, abort, jsonify, redirect, render_template, request, send_file, send_from_directory, session, url_for
+from werkzeug.security import check_password_hash
 
-from .phylo_tree import DEFAULT_TREE_ANNOTATION_FIELDS, TreeBuildCancelled, build_phylogenetic_tree
+from .phylo_tree import DEFAULT_TREE_ANNOTATION_FIELDS, TreeBuildCancelled, build_phylogenetic_tree, preview_phylogenetic_tree_inputs
+from .nm_typing_knowledge import build_nm_typing_knowledge, interpret_nm_typing, save_nm_typing_review
 from .pubmlst_knowledge import DEFAULT_ROOT as PUBMLST_DEFAULT_ROOT
 from .pubmlst_knowledge import (
     PubmlstOperationCancelled,
@@ -35,12 +42,64 @@ from .sample_library_manager import (
     MENINGITIDIS_SAMPLE_TYPE,
     MENINGITIDIS_SPECIES_NAME,
     SampleLibraryManager,
+    analysis_run_root,
 )
 from .store import SAMPLE_LIBRARY_COLUMNS, PortalStore, utc_now_iso
 
 
 APP_ROOT = Path(__file__).resolve().parent
-AMR_SITE_TABLE = APP_ROOT / "NM_mutate" / "neisseria_meningitidis_snp_amr_associations_literature_updated.csv"
+STATIC_ROOT = APP_ROOT / "static"
+STATIC_CACHE_MAX_AGE = 31_536_000
+STATIC_FALLBACK_MAX_AGE = 3_600
+STATIC_COMPRESSIBLE_SUFFIXES = {".css", ".js", ".json", ".map", ".svg"}
+
+try:
+    import brotli
+except ImportError:  # production dependencies install Brotli; development can still serve gzip.
+    brotli = None
+
+
+def static_build_version() -> str:
+    digest = hashlib.sha256()
+    for path in sorted(
+        (candidate for candidate in STATIC_ROOT.rglob("*") if candidate.is_file() and candidate.suffix in STATIC_COMPRESSIBLE_SUFFIXES),
+        key=lambda candidate: candidate.relative_to(STATIC_ROOT).as_posix(),
+    ):
+        digest.update(path.relative_to(STATIC_ROOT).as_posix().encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+    return digest.hexdigest()[:16]
+
+
+STATIC_BUILD_VERSION = static_build_version()
+DATA_ROOT = Path(os.environ.get("SAMPLE_DB_DATA_ROOT", str(APP_ROOT / "data"))).expanduser().resolve()
+PUBLIC_ROOT = Path(os.environ.get("SAMPLE_DB_PUBLIC_ROOT", str(APP_ROOT / "public"))).expanduser().resolve()
+FRONTEND_STYLESHEETS = [
+    "css/00-tokens-base.css",
+    "css/10-shell.css",
+    "css/20-shared-controls.css",
+    "css/30-samples.css",
+    "css/80-responsive.css",
+]
+WORKSPACE_STYLESHEETS = {
+    "analysis": ("css/40-analysis.css",),
+    "surveillance": ("css/50-surveillance.css",),
+    "knowledge": ("css/60-governance.css", "css/70-access.css"),
+    "governance": ("css/60-governance.css",),
+    "access": ("css/70-access.css",),
+}
+ALL_FRONTEND_STYLESHEETS = tuple(dict.fromkeys([
+    *FRONTEND_STYLESHEETS,
+    *(stylesheet for stylesheets in WORKSPACE_STYLESHEETS.values() for stylesheet in stylesheets),
+]))
+SECRET_FILE = DATA_ROOT / ".session_secret"
+SECRET_PLACEHOLDERS = {"", "sample-db-local-dev", "REPLACE_WITH_RANDOM_SECRET"}
+AMR_SITE_TABLE = Path(
+    os.environ.get(
+        "NM_AMR_SITE_TABLE",
+        str(APP_ROOT / "NM_mutate" / "neisseria_meningitidis_snp_amr_associations_literature_updated.csv"),
+    )
+).expanduser()
 AMR_SITE_COLUMNS = [
     "rule_id",
     "drug_class",
@@ -103,24 +162,72 @@ class LoginRequired(Exception):
     pass
 
 
+def resolve_secret_key() -> str:
+    configured = str(os.environ.get("SAMPLE_DB_SECRET") or "").strip()
+    if configured and configured not in SECRET_PLACEHOLDERS:
+        return configured
+    return load_or_create_persistent_secret(SECRET_FILE)
+
+
+def load_or_create_persistent_secret(path: Path) -> str:
+    try:
+        if path.is_file():
+            existing = path.read_text(encoding="utf-8").strip()
+            if existing and existing not in SECRET_PLACEHOLDERS:
+                return existing
+        path.parent.mkdir(parents=True, exist_ok=True)
+        secret = secrets.token_hex(32)
+        path.write_text(secret + "\n", encoding="utf-8")
+        path.chmod(0o600)
+        return secret
+    except OSError as exc:
+        raise RuntimeError(f"无法创建持久会话密钥: {path}") from exc
+
+
+def session_lifetime() -> timedelta:
+    try:
+        days = int(os.environ.get("SAMPLE_DB_SESSION_DAYS", "30"))
+    except ValueError:
+        days = 30
+    return timedelta(days=max(1, min(days, 3650)))
+
+
+def mark_authenticated_session(user: dict[str, Any]) -> None:
+    session.clear()
+    session.permanent = True
+    session["authenticated"] = True
+    session["username"] = user["username"]
+    session["role"] = app_role(user.get("role"))
+    session["group_name"] = user.get("group_name") or "闵中心医院"
+    session["display_name"] = user.get("display_name") or ""
+
+
 def create_app() -> Flask:
-    app = Flask(__name__)
-    app.secret_key = os.environ.get("SAMPLE_DB_SECRET", "sample-db-local-dev")
+    app = Flask(__name__, static_folder=None)
+    app.secret_key = resolve_secret_key()
     app.config["MAX_CONTENT_LENGTH"] = 256 * 1024 * 1024
+    app.config["SESSION_COOKIE_NAME"] = os.environ.get("SAMPLE_DB_SESSION_COOKIE_NAME", "nm_genome_database_session")
+    app.config["SESSION_COOKIE_HTTPONLY"] = True
+    app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+    app.config["SESSION_COOKIE_SECURE"] = os.environ.get("SAMPLE_DB_HTTPS", "0") == "1"
+    app.config["PERMANENT_SESSION_LIFETIME"] = session_lifetime()
+    app.config["SESSION_REFRESH_EACH_REQUEST"] = True
     analysis_jobs: dict[str, dict[str, Any]] = {}
     analysis_jobs_lock = threading.Lock()
+    analysis_sample_keys: set[str] = set()
+    analysis_sample_keys_lock = threading.Lock()
     analysis_preview_jobs: dict[str, dict[str, Any]] = {}
     analysis_preview_jobs_lock = threading.Lock()
     tree_jobs: dict[str, dict[str, Any]] = {}
     tree_jobs_lock = threading.Lock()
-    tree_job_root = APP_ROOT / "tree_jobs"
+    tree_job_root = DATA_ROOT / "tree_jobs"
     tree_job_root.mkdir(parents=True, exist_ok=True)
     pubmlst_jobs: dict[str, dict[str, Any]] = {}
     pubmlst_jobs_lock = threading.Lock()
     export_jobs: dict[str, dict[str, Any]] = {}
     export_jobs_lock = threading.Lock()
 
-    store = PortalStore.from_project_root(APP_ROOT / "data")
+    store = PortalStore.from_project_root(DATA_ROOT)
     manager = SampleLibraryManager(
         store=store,
         resolve_report_source=lambda _task, _sample: {"mode": "single", "report_dir": ""},
@@ -129,16 +236,101 @@ def create_app() -> Flask:
         human_bp=human_bp,
     )
 
-    @app.context_processor
-    def inject_static_asset_version() -> dict[str, Any]:
-        def static_asset_version(filename: str) -> str:
-            path = APP_ROOT / "static" / str(filename or "")
-            try:
-                return str(int(path.stat().st_mtime))
-            except OSError:
-                return "1"
+    def reserve_analysis_samples(sample_keys: list[str], action: str) -> None:
+        normalized = {str(key or "").strip() for key in sample_keys if str(key or "").strip()}
+        with analysis_sample_keys_lock:
+            locked = analysis_sample_keys.intersection(normalized)
+            if locked:
+                raise ValidationError(f"{'、'.join(sorted(locked)[:3])} 正在分析，暂不能{action}")
+            analysis_sample_keys.update(normalized)
 
-        return {"static_asset_version": static_asset_version}
+    def release_analysis_samples(sample_keys: list[str]) -> None:
+        with analysis_sample_keys_lock:
+            analysis_sample_keys.difference_update(str(key or "").strip() for key in sample_keys)
+
+    @app.get("/api/health")
+    def health():
+        with store.connect() as conn:
+            conn.execute("SELECT 1").fetchone()
+        return jsonify({"status": "ok"})
+
+    @app.get("/api/system/status")
+    def system_status():
+        ensure_session()
+        with analysis_jobs_lock:
+            active_analysis_jobs = len([job for job in analysis_jobs.values() if is_analysis_job_active(job)])
+        with tree_jobs_lock:
+            active_tree_jobs = len([job for job in tree_jobs.values() if is_tree_job_active(job)])
+        with pubmlst_jobs_lock:
+            active_pubmlst_jobs = len([job for job in pubmlst_jobs.values() if is_pubmlst_job_active(job)])
+        with export_jobs_lock:
+            active_export_jobs = len([job for job in export_jobs.values() if job.get("status") in {"queued", "running"}])
+        return jsonify(build_system_status_payload(
+            store=store,
+            manager=manager,
+            active_jobs={
+                "analysis": active_analysis_jobs,
+                "tree": active_tree_jobs,
+                "pubmlst": active_pubmlst_jobs,
+                "export": active_export_jobs,
+            },
+        ))
+
+    def static_asset_response(filename: str, *, immutable: bool):
+        source_path = (STATIC_ROOT / str(filename or "")).resolve()
+        if STATIC_ROOT not in source_path.parents or not source_path.is_file():
+            abort(404)
+
+        encoding = request.accept_encodings.best_match(["br", "gzip", "identity"])
+        if encoding == "br" and brotli is None:
+            encoding = "gzip"
+        if source_path.suffix not in STATIC_COMPRESSIBLE_SUFFIXES:
+            encoding = "identity"
+
+        sidecar_suffix = {"br": "br", "gzip": "gz"}.get(encoding, "")
+        sidecar_path = source_path.with_name(f"{source_path.name}.{sidecar_suffix}") if sidecar_suffix else source_path
+        use_sidecar = bool(sidecar_suffix and sidecar_path.is_file())
+        served_filename = f"{filename}.{sidecar_suffix}" if use_sidecar else filename
+        cache_seconds = STATIC_CACHE_MAX_AGE if immutable else STATIC_FALLBACK_MAX_AGE
+        response = send_from_directory(STATIC_ROOT, served_filename, conditional=True, max_age=cache_seconds)
+        response.headers["Cache-Control"] = (
+            f"public, max-age={cache_seconds}" + (", immutable" if immutable else "")
+        )
+        response.vary.add("Accept-Encoding")
+
+        if encoding in {"br", "gzip"}:
+            if not use_sidecar and response.status_code == 200:
+                response.direct_passthrough = False
+                payload = response.get_data()
+                compressed = brotli.compress(payload, quality=5) if encoding == "br" and brotli is not None else gzip.compress(payload, compresslevel=5, mtime=0)
+                response.set_data(compressed)
+            if use_sidecar or response.status_code == 200:
+                response.headers["Content-Encoding"] = encoding
+                content_type, _ = mimetypes.guess_type(filename)
+                if content_type:
+                    response.headers["Content-Type"] = content_type
+        return response
+
+    @app.get("/static/v/<asset_version>/<path:filename>")
+    def static_asset(asset_version: str, filename: str):
+        if asset_version != STATIC_BUILD_VERSION:
+            abort(404)
+        return static_asset_response(filename, immutable=True)
+
+    @app.get("/static/<path:filename>")
+    def legacy_static_asset(filename: str):
+        return static_asset_response(filename, immutable=False)
+
+    @app.context_processor
+    def inject_static_asset_urls() -> dict[str, Any]:
+        def static_asset_url(filename: str) -> str:
+            return url_for("static_asset", asset_version=STATIC_BUILD_VERSION, filename=filename)
+
+        return {
+            "static_asset_url": static_asset_url,
+            "static_asset_prefix": url_for("static_asset", asset_version=STATIC_BUILD_VERSION, filename=""),
+            "static_build_version": STATIC_BUILD_VERSION,
+        }
 
     @app.errorhandler(ValidationError)
     def handle_validation_error(exc: ValidationError):
@@ -198,21 +390,16 @@ def create_app() -> Flask:
             raise ValidationError("请输入密码")
         stored_user = store.authenticate(username, password)
         if stored_user:
-            session.clear()
-            session["authenticated"] = True
-            session["username"] = stored_user["username"]
-            session["role"] = app_role(stored_user.get("role"))
-            session["group_name"] = stored_user.get("group_name") or "闵中心医院"
-            session["display_name"] = stored_user.get("display_name") or ""
+            mark_authenticated_session(stored_user)
             return jsonify(current_user())
-        if configured_password is not None and password != configured_password:
+        if configured_password is None or password != configured_password:
             raise ValidationError("用户 ID 或密码错误")
-        session.clear()
-        session["authenticated"] = True
-        session["username"] = username
-        session["role"] = "user"
-        session["group_name"] = "闵中心医院"
-        session["display_name"] = ""
+        mark_authenticated_session({
+            "username": username,
+            "role": "user",
+            "group_name": "闵中心医院",
+            "display_name": "",
+        })
         return jsonify(current_user())
 
     @app.post("/api/logout")
@@ -225,15 +412,56 @@ def create_app() -> Flask:
         ensure_session()
         return jsonify(current_user())
 
+    @app.get("/api/me/account")
+    def get_my_account():
+        ensure_session()
+        try:
+            user = store.get_user(current_user()["username"])
+        except KeyError:
+            user = current_user()
+        return jsonify(serialize_admin_user(user))
+
+    @app.put("/api/me/account")
+    def update_my_account():
+        ensure_session()
+        current = current_user()
+        payload = request.get_json(force=True) or {}
+        display_name = str(payload.get("display_name") or "").strip()
+        current_password = str(payload.get("current_password") or "")
+        new_password = str(payload.get("password") or "")
+        try:
+            user_with_hash = store.get_user_with_hash(current["username"])
+        except KeyError:
+            raise
+        if new_password:
+            if not current_password:
+                raise ValidationError("请输入当前密码")
+            if not check_password_hash(str(user_with_hash.get("password_hash") or ""), current_password):
+                raise ValidationError("当前密码不正确")
+        try:
+            user = store.update_user(
+                current["username"],
+                display_name=display_name,
+                new_password=new_password.strip() or None,
+            )
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+        session["display_name"] = user.get("display_name") or ""
+        session["role"] = app_role(user.get("role"))
+        session["group_name"] = user.get("group_name") or "闵中心医院"
+        return jsonify(serialize_admin_user(user))
+
     @app.post("/api/session")
     def update_session():
         ensure_session()
+        if os.environ.get("SAMPLE_DB_ALLOW_SESSION_SWITCH", "0") != "1":
+            raise ValidationError("当前环境已禁用会话身份切换")
         payload = request.get_json(force=True)
         username = str(payload.get("username") or "admin").strip() or "admin"
         role = str(payload.get("role") or "admin").strip() or "admin"
         group_name = str(payload.get("group_name") or "闵中心医院").strip()
-        if role not in {"admin", "user"}:
-            raise ValidationError("角色只支持 admin 或 user")
+        if role not in {"admin", "group_admin", "user"}:
+            raise ValidationError("角色只支持 admin、group_admin 或 user")
         session["username"] = username
         session["role"] = role
         session["group_name"] = group_name
@@ -400,8 +628,26 @@ def create_app() -> Flask:
     @app.get("/api/database/samples/<path:sample_key>/analysis-result")
     def get_sample_analysis_result(sample_key: str):
         ensure_session()
+        acl = current_acl()
+        record = manager.get_visible(sample_key, **acl)
+        result = build_sample_analysis_result(record, store.project_root)
+        if result.get("status") != "ok":
+            result["related_analysis_results"] = related_visible_analysis_results(
+                record,
+                manager=manager,
+                project_root=store.project_root,
+                acl=acl,
+            )
+        return jsonify(result)
+
+    @app.get("/api/database/samples/<path:sample_key>/review-package")
+    def download_sample_review_package(sample_key: str):
+        ensure_session()
         record = manager.get_visible(sample_key, **current_acl())
-        return jsonify(build_sample_analysis_result(record, store.project_root))
+        result = build_sample_analysis_result(record, store.project_root)
+        buffer = build_review_package_zip(record, result, store.project_root)
+        filename = f"{safe_filename(record.get('sample_name') or record.get('sample_key') or 'sample')}_review_package.zip"
+        return send_file(buffer, mimetype="application/zip", as_attachment=True, download_name=filename)
 
     @app.get("/api/database/research-cohorts")
     def list_research_cohorts():
@@ -464,39 +710,43 @@ def create_app() -> Flask:
     @app.put("/api/database/samples/<path:sample_key>")
     def update_sample(sample_key: str):
         ensure_session()
-        payload = request.get_json(force=True)
+        reserve_analysis_samples([sample_key], "编辑")
         try:
-            item = manager.update_visible(
-                sample_key,
-                **current_acl(),
-                genome_id=payload.get("genome_id"),
-                pathogen_type=payload.get("pathogen_type"),
-                sample_alias=payload.get("sample_alias"),
-                taxid=payload.get("taxid"),
-                mlst_st=payload.get("mlst_st"),
-                serotype_result=payload.get("serotype_result"),
-                resistance_gene_hits=payload.get("resistance_gene_hits"),
-                virulence_gene_hits=payload.get("virulence_gene_hits"),
-                resistance_mge_hits=payload.get("resistance_mge_hits"),
-                virulence_mge_hits=payload.get("virulence_mge_hits"),
-                description=payload.get("description"),
-                sample_source=payload.get("sample_source"),
-                collection_date=payload.get("collection_date"),
-                gender=payload.get("gender"),
-                country=payload.get("country"),
-                host_info=payload.get("host_info"),
-                location_json=payload.get("location_json"),
-                sample_type=payload.get("sample_type"),
-                sequencing_method=payload.get("sequencing_method"),
-                genome_length=payload.get("genome_length"),
-                note=payload.get("note"),
-                visibility_scope=payload.get("visibility_scope"),
-                custom_metadata_json=payload.get("custom_metadata_json"),
-                metadata_templates=payload.get("metadata_templates"),
-            )
-        except ValueError as exc:
-            raise ValidationError(str(exc)) from exc
-        return jsonify(item)
+            payload = request.get_json(force=True)
+            try:
+                item = manager.update_visible(
+                    sample_key,
+                    **current_acl(),
+                    genome_id=payload.get("genome_id"),
+                    pathogen_type=payload.get("pathogen_type"),
+                    sample_alias=payload.get("sample_alias"),
+                    taxid=payload.get("taxid"),
+                    mlst_st=payload.get("mlst_st"),
+                    serotype_result=payload.get("serotype_result"),
+                    resistance_gene_hits=payload.get("resistance_gene_hits"),
+                    virulence_gene_hits=payload.get("virulence_gene_hits"),
+                    resistance_mge_hits=payload.get("resistance_mge_hits"),
+                    virulence_mge_hits=payload.get("virulence_mge_hits"),
+                    description=payload.get("description"),
+                    sample_source=payload.get("sample_source"),
+                    collection_date=payload.get("collection_date"),
+                    gender=payload.get("gender"),
+                    country=payload.get("country"),
+                    host_info=payload.get("host_info"),
+                    location_json=payload.get("location_json"),
+                    sample_type=payload.get("sample_type"),
+                    sequencing_method=payload.get("sequencing_method"),
+                    genome_length=payload.get("genome_length"),
+                    note=payload.get("note"),
+                    visibility_scope=payload.get("visibility_scope"),
+                    custom_metadata_json=payload.get("custom_metadata_json"),
+                    metadata_templates=payload.get("metadata_templates"),
+                )
+            except ValueError as exc:
+                raise ValidationError(str(exc)) from exc
+            return jsonify(item)
+        finally:
+            release_analysis_samples([sample_key])
 
     @app.post("/api/database/samples/batch-update")
     def batch_update_samples():
@@ -506,28 +756,90 @@ def create_app() -> Flask:
         sample_keys = resolve_batch_update_sample_keys(manager, payload, acl)
         if not sample_keys:
             raise ValidationError("请先选择至少一个可编辑样本")
+        reserve_analysis_samples(sample_keys, "批量修改")
         try:
-            result = manager.batch_update_visible(
-                sample_keys,
-                **acl,
-                fields=payload.get("fields") or {},
-                custom_metadata_json=payload.get("custom_metadata_json"),
-                metadata_templates=payload.get("metadata_templates"),
-            )
-        except (PermissionError, ValueError) as exc:
-            raise ValidationError(str(exc)) from exc
-        return jsonify(result)
+            try:
+                result = manager.batch_update_visible(
+                    sample_keys,
+                    **acl,
+                    fields=payload.get("fields") or {},
+                    custom_metadata_json=payload.get("custom_metadata_json"),
+                    metadata_templates=payload.get("metadata_templates"),
+                )
+            except (PermissionError, ValueError) as exc:
+                raise ValidationError(str(exc)) from exc
+            return jsonify(result)
+        finally:
+            release_analysis_samples(sample_keys)
+
+    @app.post("/api/database/samples/batch-delete")
+    def batch_delete_samples():
+        ensure_session()
+        payload = request.get_json(force=True) or {}
+        if str(payload.get("selection_scope") or "").strip() == "filtered":
+            raise ValidationError("批量删除仅支持明确勾选样本")
+        sample_keys = explicit_sample_keys(payload)
+        if not sample_keys:
+            raise ValidationError("请先选择至少一个要删除的样本")
+        reserved_keys: list[str] = []
+        skipped: list[dict[str, str]] = []
+        with analysis_sample_keys_lock:
+            for sample_key in sample_keys:
+                if sample_key in analysis_sample_keys:
+                    skipped.append({"sample_key": sample_key, "reason": "样本正在分析，暂不能删除"})
+                    continue
+                analysis_sample_keys.add(sample_key)
+                reserved_keys.append(sample_key)
+        deleted_count = 0
+        try:
+            for sample_key in reserved_keys:
+                try:
+                    manager.delete_visible(sample_key, **current_acl())
+                except PermissionError as exc:
+                    skipped.append({"sample_key": sample_key, "reason": str(exc) or "当前用户无权删除此样本"})
+                except KeyError:
+                    skipped.append({"sample_key": sample_key, "reason": "样本不存在或不可见"})
+                except ValueError as exc:
+                    skipped.append({"sample_key": sample_key, "reason": str(exc) or "样本删除失败"})
+                else:
+                    deleted_count += 1
+            return jsonify({
+                "selected_count": len(sample_keys),
+                "deleted_count": deleted_count,
+                "skipped": skipped,
+            })
+        finally:
+            release_analysis_samples(reserved_keys)
 
     @app.delete("/api/database/samples/<path:sample_key>")
     def delete_sample(sample_key: str):
         ensure_session()
-        manager.delete_visible(sample_key, **current_acl())
-        return jsonify({"status": "deleted", "sample_key": sample_key})
+        reserve_analysis_samples([sample_key], "删除")
+        try:
+            manager.delete_visible(sample_key, **current_acl())
+            return jsonify({"status": "deleted", "sample_key": sample_key})
+        finally:
+            release_analysis_samples([sample_key])
 
     @app.post("/api/database/local-import")
     def import_local_sample():
         ensure_session()
-        payload = request.get_json(force=True)
+        upload = request.files.get("file")
+        if upload is None or not upload.filename:
+            raise ValidationError("请先选择最终组装 FASTA 文件")
+        try:
+            payload = json.loads(request.form.get("payload") or "{}")
+        except json.JSONDecodeError as exc:
+            raise ValidationError("导入信息格式无效") from exc
+        if not isinstance(payload, dict):
+            raise ValidationError("导入信息格式无效")
+        suffix = Path(upload.filename).suffix.lower()
+        if suffix not in {".fasta", ".fa", ".fna", ".fas", ".ffn"}:
+            raise ValidationError("请选择 .fasta、.fa、.fna、.fas 或 .ffn 文件")
+        upload_dir = DATA_ROOT / "local_imports" / uuid.uuid4().hex
+        upload_dir.mkdir(parents=True, exist_ok=False)
+        fasta_path = upload_dir / f"uploaded{suffix}"
+        upload.save(fasta_path)
         scope = normalized_scope(payload.get("library_scope"))
         try:
             result = manager.import_local_sample(
@@ -535,7 +847,7 @@ def create_app() -> Flask:
                 owner_group=session["group_name"],
                 library_scope=scope,
                 sample_name=str(payload.get("sample_name") or "").strip(),
-                final_fasta_path=str(payload.get("final_fasta_path") or "").strip(),
+                final_fasta_path=str(fasta_path),
                 pathogen_type=MENINGITIDIS_PATHOGEN_TYPE,
                 species_name=MENINGITIDIS_SPECIES_NAME,
                 mlst_species_name=MENINGITIDIS_SPECIES_NAME,
@@ -568,6 +880,7 @@ def create_app() -> Flask:
                 custom_metadata_json=json.dumps(payload.get("custom_metadata_json") or [], ensure_ascii=False),
             )
         except ValueError as exc:
+            shutil.rmtree(upload_dir, ignore_errors=True)
             raise ValidationError(str(exc)) from exc
         return jsonify(result)
 
@@ -581,12 +894,20 @@ def create_app() -> Flask:
         rows = parse_upload_table(upload.filename, upload.read())
         imported: list[dict[str, Any]] = []
         skipped: list[dict[str, str]] = []
+        existing = existing_sample_index(manager, scope=scope, acl=current_acl())
+        seen_names: set[str] = set()
         templates = manager.list_metadata_templates()
         for index, row in enumerate(rows, start=2):
             sample_name = str(row.get("sample_name") or "").strip()
             fasta_path = str(row.get("final_fasta_path") or "").strip()
             if not sample_name and not fasta_path:
                 continue
+            normalized_name = sample_name.lower()
+            if normalized_name and (normalized_name in seen_names or normalized_name in existing["by_name"]):
+                skipped.append({"row": str(index), "sample_name": sample_name or "-", "reason": "同名样本已存在，默认跳过；覆盖需用户明确选择"})
+                continue
+            if normalized_name:
+                seen_names.add(normalized_name)
             try:
                 metadata_items = build_metadata_items(row, templates)
                 manager.validate_metadata_items(metadata_items)
@@ -636,6 +957,72 @@ def create_app() -> Flask:
                 skipped.append({"row": str(index), "sample_name": sample_name or "-", "reason": str(exc)})
         return jsonify({"status": "ok", "imported_count": len(imported), "skipped_count": len(skipped), "items": imported, "skipped": skipped})
 
+    @app.post("/api/database/batch-import/preview")
+    def preview_batch_import():
+        ensure_session()
+        upload = request.files.get("file")
+        if upload is None or not upload.filename:
+            raise ValidationError("请先选择 CSV 或 TSV 文件")
+        scope = normalized_scope(request.form.get("library_scope"))
+        rows = parse_upload_table(upload.filename, upload.read())
+        return jsonify(build_table_import_preview(rows, scope=scope, manager=manager, acl=current_acl()))
+
+    @app.post("/api/database/batch-fasta-import")
+    def batch_fasta_import():
+        ensure_session()
+        uploads = [upload for upload in request.files.getlist("files") if upload and upload.filename]
+        if not uploads:
+            raise ValidationError("请先选择包含 FASTA 文件的文件夹")
+        scope = normalized_scope(request.form.get("library_scope"))
+        imported: list[dict[str, Any]] = []
+        skipped: list[dict[str, str]] = []
+        existing = existing_sample_index(manager, scope=scope, acl=current_acl())
+        seen_names: set[str] = set()
+        allowed_suffixes = {".fasta", ".fa", ".fna", ".fas", ".ffn"}
+        for upload in uploads:
+            original_name = Path(upload.filename).name
+            suffix = Path(original_name).suffix.lower()
+            if suffix not in allowed_suffixes:
+                skipped.append({"sample_name": original_name, "reason": "不是支持的 FASTA 文件"})
+                continue
+            sample_name = fasta_filename_to_sample_name(original_name)
+            normalized_name = sample_name.lower()
+            if normalized_name in seen_names or normalized_name in existing["by_name"]:
+                skipped.append({"sample_name": sample_name or original_name, "reason": "同名样本已存在，默认跳过；覆盖需用户明确选择"})
+                continue
+            seen_names.add(normalized_name)
+            upload_dir = DATA_ROOT / "local_imports" / uuid.uuid4().hex
+            try:
+                upload_dir.mkdir(parents=True, exist_ok=False)
+                fasta_path = upload_dir / f"uploaded{suffix}"
+                upload.save(fasta_path)
+                result = manager.import_local_sample(
+                    owner=session["username"],
+                    owner_group=session["group_name"],
+                    library_scope=scope,
+                    sample_name=sample_name,
+                    final_fasta_path=str(fasta_path),
+                    pathogen_type=MENINGITIDIS_PATHOGEN_TYPE,
+                    species_name=MENINGITIDIS_SPECIES_NAME,
+                    mlst_species_name=MENINGITIDIS_SPECIES_NAME,
+                    genome_id=sample_name,
+                    sample_type=MENINGITIDIS_SAMPLE_TYPE,
+                )
+                imported.extend(result.get("items") or [])
+            except Exception as exc:
+                shutil.rmtree(upload_dir, ignore_errors=True)
+                skipped.append({"sample_name": sample_name or original_name, "reason": str(exc)})
+        return jsonify({"status": "ok", "imported_count": len(imported), "skipped_count": len(skipped), "items": imported, "skipped": skipped})
+
+    @app.post("/api/database/batch-fasta-import/preview")
+    def preview_batch_fasta_import():
+        ensure_session()
+        uploads = [upload for upload in request.files.getlist("files") if upload and upload.filename]
+        if not uploads:
+            raise ValidationError("请先选择包含 FASTA 文件的文件夹")
+        scope = normalized_scope(request.form.get("library_scope"))
+        return jsonify(build_fasta_import_preview(uploads, scope=scope, manager=manager, acl=current_acl()))
+
     @app.get("/api/database/import-template")
     def import_template():
         ensure_session()
@@ -663,16 +1050,49 @@ def create_app() -> Flask:
     @app.get("/api/database/metadata-templates")
     def metadata_templates():
         ensure_session()
-        return jsonify({"items": manager.list_metadata_templates()})
+        return jsonify({
+            "items": manager.list_metadata_templates(),
+            "versions": manager.list_metadata_template_versions(),
+        })
 
     @app.put("/api/database/metadata-templates")
     def save_metadata_templates():
         ensure_session()
         try:
-            items = manager.save_metadata_templates((request.get_json(force=True) or {}).get("items") or [])
+            result = manager.save_metadata_templates(
+                (request.get_json(force=True) or {}).get("items") or [],
+                operator=current_user()["username"],
+            )
         except ValueError as exc:
             raise ValidationError(str(exc)) from exc
-        return jsonify({"items": items})
+        return jsonify({
+            "items": result["items"],
+            "changed": result["changed"],
+            "versions": manager.list_metadata_template_versions(),
+        })
+
+    @app.get("/api/database/metadata-template-versions")
+    def metadata_template_versions():
+        ensure_session()
+        return jsonify({"items": manager.list_metadata_template_versions()})
+
+    @app.post("/api/database/metadata-template-versions/<path:version_id>/restore")
+    def restore_metadata_template_version(version_id: str):
+        ensure_session()
+        try:
+            items = manager.restore_metadata_template_version(version_id, operator=current_user()["username"])
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+        return jsonify({"items": items, "versions": manager.list_metadata_template_versions()})
+
+    @app.delete("/api/database/metadata-template-versions/<path:version_id>")
+    def delete_metadata_template_version(version_id: str):
+        ensure_session()
+        try:
+            manager.delete_metadata_template_version(version_id)
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+        return jsonify({"versions": manager.list_metadata_template_versions()})
 
     @app.post("/api/database/samples/<path:sample_key>/submit")
     def submit_sample(sample_key: str):
@@ -683,6 +1103,7 @@ def create_app() -> Flask:
     def analyze_sample(sample_key: str):
         ensure_session()
         payload = request.get_json(silent=True) or {}
+        reserve_analysis_samples([sample_key], "再次启动分析")
         try:
             result = manager.analyze_visible(
                 sample_key,
@@ -693,6 +1114,8 @@ def create_app() -> Flask:
             )
         except (PermissionError, ValueError) as exc:
             raise ValidationError(str(exc)) from exc
+        finally:
+            release_analysis_samples([sample_key])
         return jsonify(result)
 
     @app.post("/api/database/samples/<path:sample_key>/analysis-preview")
@@ -779,6 +1202,7 @@ def create_app() -> Flask:
             if not str(record.get("final_fasta_path") or "").strip():
                 raise ValidationError(f"样本缺少 final.fasta: {record.get('sample_name') or sample_key}")
             records.append(record)
+        reserve_analysis_samples(sample_keys, "再次加入分析任务")
 
         now = utc_now_iso()
         job_id = uuid.uuid4().hex
@@ -819,22 +1243,12 @@ def create_app() -> Flask:
         worker.start()
         return jsonify(copy_analysis_job(job_id))
 
-    @app.post("/api/database/tree")
-    def create_tree():
-        ensure_session()
-        payload = request.get_json(force=True)
-        acl = current_acl()
-        sample_keys = [str(item or "").strip() for item in (payload.get("sample_keys") or []) if str(item or "").strip()]
-        selection_scope = str(payload.get("selection_scope") or "").strip()
-        if not sample_keys and selection_scope == "filtered":
-            sample_keys = tree_sample_keys_from_filtered_query(manager, payload, acl)
-        if len(sample_keys) < 3:
-            raise ValidationError("构建进化树至少需要 3 个样本")
+    def build_tree_parameters(payload: dict[str, Any], *, selection_scope: str = "") -> dict[str, Any]:
         tree_data_mode = str(payload.get("tree_data_mode") or payload.get("mode") or "whole_genome").strip()
         tree_method = str(payload.get("tree_method") or "ml").strip()
         locus_name = str(payload.get("locus_name") or payload.get("locus") or "").strip()
         default_mst_distance_source = "locus_sequence" if tree_data_mode == "locus" else "snp_distance_matrix"
-        parameters = {
+        return {
             "tree_data_mode": tree_data_mode,
             "tree_method": tree_method,
             "mode": tree_data_mode,
@@ -853,21 +1267,47 @@ def create_app() -> Flask:
             "filters": payload.get("filters") or {},
             "search": str(payload.get("search") or "").strip(),
         }
+
+    @app.post("/api/database/tree")
+    def create_tree():
+        ensure_session()
+        payload = request.get_json(force=True)
+        acl = current_acl()
+        sample_keys = [str(item or "").strip() for item in (payload.get("sample_keys") or []) if str(item or "").strip()]
+        selection_scope = str(payload.get("selection_scope") or "").strip()
+        if not sample_keys and selection_scope == "filtered":
+            sample_keys = tree_sample_keys_from_filtered_query(manager, payload, acl)
+        if len(sample_keys) < 3:
+            raise ValidationError("构建进化树至少需要 3 个样本")
+        parameters = build_tree_parameters(payload, selection_scope=selection_scope)
         if parameters["tree_data_mode"] not in {"locus", "whole_genome"}:
             raise ValidationError("数据来源只支持 locus 或 whole_genome")
         if parameters["tree_method"] not in {"ml", "mst"}:
             raise ValidationError("构树方法只支持 ml 或 mst")
         if parameters["tree_data_mode"] == "locus" and not parameters["locus"]:
             raise ValidationError("按 locus 建树必须填写 locus 名称")
+        tree_records = [manager.get_visible(sample_key, **acl) for sample_key in sample_keys]
+        precheck = preview_phylogenetic_tree_inputs(
+            tree_records,
+            mode=parameters["tree_data_mode"],
+            method=parameters["tree_method"],
+            locus=parameters["locus"],
+            mst_distance_source=parameters["mst_distance_source"],
+        )
+        if not precheck.get("ok"):
+            details = []
+            skipped = precheck.get("skipped_samples") if isinstance(precheck.get("skipped_samples"), list) else []
+            if skipped:
+                details = [f"{item.get('sample') or '-'}：{item.get('reason') or '-'}" for item in skipped[:8] if isinstance(item, dict)]
+            suffix = f"。示例：{'；'.join(details)}" if details else ""
+            raise ValidationError(f"{precheck.get('reason') or '可用于建树的样本少于 3 个'}{suffix}")
         annotation_catalog = tree_annotation_catalog(manager)
-        try:
-            annotation_records = [manager.get_visible(sample_key, **acl) for sample_key in sample_keys]
-        except Exception:
-            annotation_records = []
+        annotation_records = tree_records
         annotation_catalog = [*annotation_catalog, *tree_gene_annotation_catalog(annotation_records)]
         annotation_fields = normalize_tree_annotation_fields(payload.get("annotation_fields"), annotation_catalog)
         parameters["annotation_fields"] = annotation_fields
         parameters["annotation_catalog"] = annotation_catalog
+        parameters["input_precheck"] = precheck
         job_id = uuid.uuid4().hex
         now = utc_now_iso()
         with tree_jobs_lock:
@@ -897,38 +1337,69 @@ def create_app() -> Flask:
         worker.start()
         return jsonify(copy_tree_job(job_id))
 
+    @app.post("/api/database/tree/preview")
+    def preview_tree():
+        ensure_session()
+        payload = request.get_json(force=True)
+        acl = current_acl()
+        sample_keys = [str(item or "").strip() for item in (payload.get("sample_keys") or []) if str(item or "").strip()]
+        selection_scope = str(payload.get("selection_scope") or "").strip()
+        if not sample_keys and selection_scope == "filtered":
+            sample_keys = tree_sample_keys_from_filtered_query(manager, payload, acl)
+        parameters = build_tree_parameters(payload, selection_scope=selection_scope)
+        records = [manager.get_visible(sample_key, **acl) for sample_key in sample_keys]
+        result = preview_phylogenetic_tree_inputs(
+            records,
+            mode=parameters["tree_data_mode"],
+            method=parameters["tree_method"],
+            locus=parameters["locus"],
+            mst_distance_source=parameters["mst_distance_source"],
+        )
+        result["sample_count"] = len(sample_keys)
+        result["parameters"] = parameters
+        return jsonify(result)
+
     @app.get("/api/database/tree-jobs/<job_id>")
     def get_tree_job(job_id: str):
         ensure_session()
-        return jsonify(copy_tree_job(job_id))
+        acl = current_acl()
+        job = copy_tree_job(job_id, acl=acl)
+        if not can_view_tree_artifact(job, acl):
+            raise PermissionError("无权查看该进化树任务")
+        return jsonify(job)
 
     @app.get("/api/database/tree-jobs/active")
     def get_active_tree_job():
         ensure_session()
-        job = latest_active_tree_job()
-        return jsonify({"job": decorate_tree_job_snapshot(job) if job else None})
+        acl = current_acl()
+        job = latest_active_tree_job(acl)
+        return jsonify({"job": decorate_tree_job_snapshot(job, acl=acl) if job else None})
 
     @app.post("/api/database/tree-jobs/<job_id>/cancel")
     def cancel_tree_job(job_id: str):
         ensure_session()
+        acl = current_acl()
         with tree_jobs_lock:
             ensure_tree_job_loaded_locked(job_id)
             job = tree_jobs.get(job_id)
             if not job:
                 raise KeyError(f"建树任务不存在: {job_id}")
+            if not can_manage_tree_artifact(job, acl):
+                raise PermissionError("无权停止该进化树任务")
             if job.get("status") not in {"queued", "running", "cancelling"}:
-                return jsonify(decorate_tree_job_snapshot(dict(job)))
+                return jsonify(decorate_tree_job_snapshot(dict(job), acl=acl))
             job["control"] = "cancel_requested"
             job["status"] = "cancelling"
             job["stage"] = "cancelling"
             job["message"] = "正在停止进化树构建任务"
             job["updated_at"] = utc_now_iso()
             persist_tree_job_locked(job_id)
-            return jsonify(decorate_tree_job_snapshot(dict(job)))
+            return jsonify(decorate_tree_job_snapshot(dict(job), acl=acl))
 
     @app.get("/api/database/tree-runs")
     def list_tree_runs():
         ensure_session()
+        acl = current_acl()
         root = store.project_root / "tree_runs"
         items: list[dict[str, Any]] = []
         if root.is_dir():
@@ -937,10 +1408,19 @@ def create_app() -> Flask:
                     result = json.loads(result_path.read_text(encoding="utf-8"))
                 except Exception:
                     continue
+                if not can_view_tree_artifact(result, acl):
+                    continue
                 tree_id = str(result.get("tree_id") or result_path.parent.name)
+                owner_group = str(result.get("owner_group") or "")
+                created_by = str(result.get("created_by") or result.get("owner") or "")
+                can_manage = can_manage_tree_artifact(result, acl)
                 items.append({
                     "tree_id": tree_id,
                     "run_id": result.get("run_id") or "",
+                    "created_by": created_by,
+                    "owner_group": owner_group,
+                    "can_manage": can_manage,
+                    "can_delete": can_manage,
                     "tree_data_mode": result.get("tree_data_mode") or result.get("mode") or "",
                     "tree_method": result.get("tree_method") or ("mst" if result.get("method") == "minimum_spanning_tree" else "ml"),
                     "mode": result.get("mode") or "",
@@ -962,8 +1442,11 @@ def create_app() -> Flask:
     @app.get("/database/tree-runs/<tree_id>/grapetree")
     def grapetree_tree_view(tree_id: str):
         ensure_session()
+        acl = current_acl()
         result, _run_dir = load_tree_result(tree_id)
-        result = enrich_tree_result_metadata(result, current_acl(), include_gene_values=False)
+        if not can_view_tree_artifact(result, acl):
+            raise PermissionError("无权查看该进化树结果")
+        result = enrich_tree_result_metadata(result, acl, include_gene_values=False)
         annotation_catalog = result.get("annotation_catalog") if isinstance(result.get("annotation_catalog"), list) else tree_annotation_catalog(manager)
         annotation_fields = normalize_tree_annotation_fields(result.get("annotation_fields"), annotation_catalog)
         tree_method = str(result.get("tree_method") or ("mst" if result.get("method") == "minimum_spanning_tree" else "ml"))
@@ -993,6 +1476,7 @@ def create_app() -> Flask:
     @app.post("/api/database/tree-runs/<tree_id>/annotation-values")
     def tree_annotation_values(tree_id: str):
         ensure_session()
+        acl = current_acl()
         payload = request.get_json(silent=True) or {}
         raw_fields = payload.get("fields") if isinstance(payload, dict) else []
         fields = [
@@ -1004,7 +1488,9 @@ def create_app() -> Flask:
         if not fields:
             return jsonify({"fields": [], "rows": []})
         result, _run_dir = load_tree_result(tree_id)
-        result = enrich_tree_result_metadata(result, current_acl(), include_gene_values=True)
+        if not can_view_tree_artifact(result, acl):
+            raise PermissionError("无权查看该进化树结果")
+        result = enrich_tree_result_metadata(result, acl, include_gene_values=True)
         rows: list[dict[str, Any]] = []
         for row in result.get("metadata") if isinstance(result.get("metadata"), list) else []:
             if not isinstance(row, dict):
@@ -1023,7 +1509,10 @@ def create_app() -> Flask:
     @app.delete("/api/database/tree-runs/<tree_id>")
     def delete_tree_run(tree_id: str):
         ensure_session()
-        _result, run_dir = load_tree_result(tree_id)
+        acl = current_acl()
+        result, run_dir = load_tree_result(tree_id)
+        if not can_manage_tree_artifact(result, acl):
+            raise PermissionError("无权删除该进化树结果")
         shutil.rmtree(run_dir)
         return jsonify({"status": "deleted", "tree_id": tree_id})
 
@@ -1033,12 +1522,15 @@ def create_app() -> Flask:
         requested = Path(unquote(filename))
         if requested.is_absolute() or ".." in requested.parts:
             raise ValidationError("资源路径不合法")
-        return send_from_directory(APP_ROOT / "public", filename)
+        return send_from_directory(PUBLIC_ROOT, filename)
 
     @app.get("/api/database/tree-runs/<tree_id>/newick")
     def download_tree_newick(tree_id: str):
         ensure_session()
+        acl = current_acl()
         result, _run_dir = load_tree_result(tree_id)
+        if not can_view_tree_artifact(result, acl):
+            raise PermissionError("无权下载该进化树结果")
         return Response(
             str(result.get("newick") or "") + "\n",
             mimetype="text/plain; charset=utf-8",
@@ -1048,8 +1540,11 @@ def create_app() -> Flask:
     @app.get("/api/database/tree-runs/<tree_id>/metadata")
     def download_tree_metadata(tree_id: str):
         ensure_session()
+        acl = current_acl()
         result, run_dir = load_tree_result(tree_id)
-        result = enrich_tree_result_metadata(result, current_acl())
+        if not can_view_tree_artifact(result, acl):
+            raise PermissionError("无权下载该进化树结果")
+        result = enrich_tree_result_metadata(result, acl)
         rows = result.get("metadata") if isinstance(result.get("metadata"), list) else []
         if rows:
             headers = unique_preserving_order([
@@ -1078,8 +1573,11 @@ def create_app() -> Flask:
     @app.get("/api/database/tree-runs/<tree_id>/grapetree-metadata")
     def download_tree_grapetree_metadata(tree_id: str):
         ensure_session()
+        acl = current_acl()
         result, _run_dir = load_tree_result(tree_id)
-        result = enrich_tree_result_metadata(result, current_acl())
+        if not can_view_tree_artifact(result, acl):
+            raise PermissionError("无权下载该进化树结果")
+        result = enrich_tree_result_metadata(result, acl)
         rows = result.get("metadata") if isinstance(result.get("metadata"), list) else []
         annotation_catalog = result.get("annotation_catalog") if isinstance(result.get("annotation_catalog"), list) else tree_annotation_catalog(manager)
         dynamic_headers = unique_preserving_order([
@@ -1394,7 +1892,26 @@ def create_app() -> Flask:
         ensure_session()
         overview = build_pubmlst_overview()
         overview["amr_sites"] = build_amr_site_knowledge()
+        overview["nm_typing"] = build_nm_typing_knowledge()
         return jsonify(overview)
+
+    @app.put("/api/knowledge/nm-typing/review")
+    def review_nm_typing_knowledge():
+        ensure_admin_session()
+        payload = request.get_json(force=True) or {}
+        try:
+            review = save_nm_typing_review(
+                operator=current_user()["username"],
+                status=str(payload.get("status") or "reviewed"),
+                note=str(payload.get("note") or ""),
+                evidence_level=str(payload.get("evidence_level") or "curated"),
+            )
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+        overview = build_pubmlst_overview()
+        overview["amr_sites"] = build_amr_site_knowledge()
+        overview["nm_typing"] = build_nm_typing_knowledge()
+        return jsonify({"status": "ok", "review": review, "knowledge": overview})
 
     @app.get("/api/knowledge/pubmlst/files/<path:relative_path>")
     def download_pubmlst_file(relative_path: str):
@@ -1418,6 +1935,7 @@ def create_app() -> Flask:
             raise ValidationError(str(exc)) from exc
         overview = build_pubmlst_overview()
         overview["amr_sites"] = build_amr_site_knowledge()
+        overview["nm_typing"] = build_nm_typing_knowledge()
         return jsonify({"status": "ok", "version": result, "knowledge": overview})
 
     @app.post("/api/knowledge/pubmlst/jobs")
@@ -1534,6 +2052,7 @@ def create_app() -> Flask:
         )
         overview = build_pubmlst_overview()
         overview["amr_sites"] = build_amr_site_knowledge()
+        overview["nm_typing"] = build_nm_typing_knowledge()
         return jsonify({"status": "ok", "version": result, "knowledge": overview})
 
     @app.post("/api/knowledge/pubmlst/versions/<path:version_id>/restore")
@@ -1549,6 +2068,7 @@ def create_app() -> Flask:
             raise ValidationError(str(exc)) from exc
         overview = result.get("overview") or build_pubmlst_overview()
         overview["amr_sites"] = build_amr_site_knowledge()
+        overview["nm_typing"] = build_nm_typing_knowledge()
         return jsonify({"status": "ok", "restore": result, "knowledge": overview})
 
     @app.delete("/api/knowledge/pubmlst/versions/<path:version_id>")
@@ -1564,6 +2084,7 @@ def create_app() -> Flask:
             raise ValidationError(str(exc)) from exc
         overview = build_pubmlst_overview()
         overview["amr_sites"] = build_amr_site_knowledge()
+        overview["nm_typing"] = build_nm_typing_knowledge()
         return jsonify({"status": "ok", "delete": result, "knowledge": overview})
 
     @app.delete("/api/knowledge/pubmlst/versions")
@@ -1587,6 +2108,7 @@ def create_app() -> Flask:
                 raise ValidationError(str(exc)) from exc
         overview = build_pubmlst_overview()
         overview["amr_sites"] = build_amr_site_knowledge()
+        overview["nm_typing"] = build_nm_typing_knowledge()
         return jsonify({"status": "ok", "deleted": deleted, "knowledge": overview})
 
     def copy_pubmlst_job(job_id: str) -> dict[str, Any]:
@@ -1846,12 +2368,52 @@ def create_app() -> Flask:
                     item["reason"] = reason
             job["updated_at"] = utc_now_iso()
 
-    def copy_tree_job(job_id: str) -> dict[str, Any]:
+    def tree_artifact_owner(artifact: dict[str, Any]) -> tuple[str, str]:
+        created_by = str(
+            artifact.get("created_by")
+            or artifact.get("owner")
+            or artifact.get("createdBy")
+            or ""
+        ).strip()
+        owner_group = str(
+            artifact.get("owner_group")
+            or artifact.get("group_name")
+            or artifact.get("ownerGroup")
+            or ""
+        ).strip()
+        return created_by, owner_group
+
+    def can_view_tree_artifact(artifact: dict[str, Any] | None, acl: dict[str, str]) -> bool:
+        if not artifact:
+            return False
+        role = str(acl.get("role") or "")
+        if role == "admin":
+            return True
+        created_by, owner_group = tree_artifact_owner(artifact)
+        if not created_by and not owner_group:
+            return False
+        username = str(acl.get("username") or "").strip()
+        group_name = str(acl.get("group_name") or "").strip()
+        return bool((created_by and created_by == username) or (owner_group and owner_group == group_name))
+
+    def can_manage_tree_artifact(artifact: dict[str, Any] | None, acl: dict[str, str]) -> bool:
+        if not artifact:
+            return False
+        role = str(acl.get("role") or "")
+        if role == "admin":
+            return True
+        created_by, owner_group = tree_artifact_owner(artifact)
+        if not created_by and not owner_group:
+            return False
+        group_name = str(acl.get("group_name") or "").strip()
+        return role == "group_admin" and bool(owner_group and owner_group == group_name)
+
+    def copy_tree_job(job_id: str, acl: dict[str, str] | None = None) -> dict[str, Any]:
         with tree_jobs_lock:
             ensure_tree_job_loaded_locked(job_id)
             if job_id not in tree_jobs:
                 raise KeyError(f"建树任务不存在: {job_id}")
-            return decorate_tree_job_snapshot(dict(tree_jobs[job_id]))
+            return decorate_tree_job_snapshot(dict(tree_jobs[job_id]), acl=acl)
 
     def update_tree_job(job_id: str, **updates: Any) -> None:
         with tree_jobs_lock:
@@ -1864,13 +2426,16 @@ def create_app() -> Flask:
             tree_jobs[job_id]["updated_at"] = utc_now_iso()
             persist_tree_job_locked(job_id)
 
-    def decorate_tree_job_snapshot(job: dict[str, Any]) -> dict[str, Any]:
+    def decorate_tree_job_snapshot(job: dict[str, Any], acl: dict[str, str] | None = None) -> dict[str, Any]:
         job = dict(job)
         job["sample_keys"] = list(job.get("sample_keys") or [])
         job["parameters"] = dict(job.get("parameters") or {})
         job["result"] = dict(job.get("result") or {}) if job.get("result") else None
         if job["result"]:
             job["result"] = decorate_tree_result(job["result"])
+        if acl:
+            job["can_manage"] = can_manage_tree_artifact(job, acl)
+            job["can_delete"] = job["can_manage"]
         return job
 
     def tree_job_path(job_id: str) -> Path:
@@ -1900,12 +2465,14 @@ def create_app() -> Flask:
         if isinstance(job, dict):
             tree_jobs[job_id] = job
 
-    def latest_active_tree_job() -> dict[str, Any] | None:
+    def latest_active_tree_job(acl: dict[str, str] | None = None) -> dict[str, Any] | None:
         active_statuses = {"queued", "running", "cancelling"}
         with tree_jobs_lock:
             for path in sorted(tree_job_root.glob("*.json"), key=lambda item: item.stat().st_mtime, reverse=True):
                 ensure_tree_job_loaded_locked(path.stem)
             active = [dict(job) for job in tree_jobs.values() if job.get("status") in active_statuses]
+            if acl:
+                active = [job for job in active if can_view_tree_artifact(job, acl)]
             active.sort(key=lambda item: str(item.get("updated_at") or item.get("created_at") or ""), reverse=True)
             return active[0] if active else None
 
@@ -1919,6 +2486,19 @@ def create_app() -> Flask:
         result["grapetree_url"] = url_for("grapetree_tree_view", tree_id=result["tree_id"])
         result["newick_url"] = url_for("download_tree_newick", tree_id=result["tree_id"])
         result["metadata_url"] = url_for("download_tree_metadata", tree_id=result["tree_id"])
+        return result
+
+    def persist_tree_result_ownership(result: dict[str, Any], job: dict[str, Any] | None, sample_keys: list[str]) -> dict[str, Any]:
+        result = dict(result)
+        result["created_by"] = str(result.get("created_by") or (job or {}).get("created_by") or "")
+        result["owner_group"] = str(result.get("owner_group") or (job or {}).get("owner_group") or "")
+        result["sample_keys"] = list(result.get("sample_keys") or sample_keys or [])
+        tree_id = str(result.get("tree_id") or "")
+        if tree_id:
+            run_dir = (store.project_root / "tree_runs" / tree_id).resolve()
+            root = (store.project_root / "tree_runs").resolve()
+            if root in run_dir.parents and run_dir.is_dir():
+                (run_dir / "tree_result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
         return result
 
     def run_tree_job(job_id: str, sample_keys: list[str], acl: dict[str, str], parameters: dict[str, Any]) -> None:
@@ -1962,6 +2542,9 @@ def create_app() -> Flask:
                 progress_callback=report_tree_progress,
                 cancel_checker=lambda: tree_job_control(job_id) == "cancel_requested",
             )
+            with tree_jobs_lock:
+                job_snapshot = dict(tree_jobs.get(job_id) or {})
+            result = persist_tree_result_ownership(result, job_snapshot, sample_keys)
             update_tree_job(
                 job_id,
                 status="completed",
@@ -2041,6 +2624,8 @@ def create_app() -> Flask:
             except Exception as exc:
                 failed += 1
                 update_analysis_job_item(job_id, sample_key, status="failed", reason=str(exc))
+            finally:
+                release_analysis_samples([sample_key])
             completed += 1
             update_analysis_job(job_id, completed=completed, failed=failed)
             if analysis_job_control(job_id) == "stop_requested":
@@ -2068,6 +2653,7 @@ def create_app() -> Flask:
             message=message,
             completed_at=utc_now_iso(),
         )
+        release_analysis_samples(sample_keys)
 
     return app
 
@@ -2102,6 +2688,126 @@ def current_acl() -> dict[str, str]:
     return {"role": user["role"], "username": user["username"], "group_name": user["group_name"]}
 
 
+def is_analysis_job_active(job: dict[str, Any]) -> bool:
+    return str(job.get("status") or "") in {"queued", "running"}
+
+
+def is_tree_job_active(job: dict[str, Any]) -> bool:
+    return str(job.get("status") or "") in {"queued", "running"}
+
+
+def is_pubmlst_job_active(job: dict[str, Any]) -> bool:
+    return str(job.get("status") or "") in {"queued", "running"}
+
+
+def build_system_status_payload(
+    *,
+    store: PortalStore,
+    manager: SampleLibraryManager,
+    active_jobs: dict[str, int] | None = None,
+) -> dict[str, Any]:
+    active_jobs = active_jobs or {}
+    try:
+        sqlite_runtime = store.sqlite_integrity_report()
+        sqlite_runtime_check = {
+            "label": "SQLite 完整性",
+            "path": str(store.db_path),
+            "kind": "integrity",
+            "status": sqlite_runtime["status"],
+            "detail": (
+                "完整性正常"
+                if sqlite_runtime["status"] == "ok"
+                else "；".join(sqlite_runtime.get("problems") or ["SQLite 完整性检查失败"])
+            ),
+            "schema_version": sqlite_runtime.get("schema_version", 0),
+            "journal_mode": sqlite_runtime.get("journal_mode", ""),
+        }
+    except Exception as exc:  # pragma: no cover - surfaced as degraded status.
+        sqlite_runtime = {"status": "degraded", "problems": [str(exc)]}
+        sqlite_runtime_check = {
+            "label": "SQLite 完整性",
+            "path": str(store.db_path),
+            "kind": "integrity",
+            "status": "degraded",
+            "detail": str(exc),
+            "schema_version": 0,
+            "journal_mode": "",
+        }
+    resource_checks = [
+        path_status("数据根目录", store.project_root, kind="directory", writable=True),
+        path_status("SQLite 主库", store.db_path, kind="file"),
+        sqlite_runtime_check,
+        path_status("公共资源目录", PUBLIC_ROOT, kind="directory", writable=True),
+        path_status("耐药位点规则表", AMR_SITE_TABLE, kind="file"),
+        path_status("PubMLST 资源目录", PUBMLST_DEFAULT_ROOT, kind="directory"),
+        *[
+            path_status(f"前端资源 {filename}", APP_ROOT / "static" / filename, kind="file")
+            for filename in ["app.js", *ALL_FRONTEND_STYLESHEETS]
+        ],
+    ]
+    try:
+        main_samples = len(store.list_sample_library_by_scope("main"))
+        personal_samples = len(store.list_sample_library_by_scope("personal"))
+        users = store.list_users()
+        templates = manager.list_metadata_templates()
+        submissions = store.list_sample_library_submissions()
+        releases = store.list_sample_library_release_versions()
+    except Exception as exc:  # pragma: no cover - surfaced as degraded status.
+        return {
+            "status": "degraded",
+            "generated_at": utc_now_iso(),
+            "error": str(exc),
+            "checks": resource_checks,
+            "summary": {},
+            "active_jobs": active_jobs,
+            "database": {"sqlite": sqlite_runtime},
+            "recommendations": ["数据库读取失败，请检查数据根目录、SQLite 文件权限和迁移状态。"],
+        }
+    pending_submissions = [item for item in submissions if item.get("status") == "pending"]
+    failed_checks = [item for item in resource_checks if item["status"] != "ok"]
+    recommendations: list[str] = []
+    if not main_samples and not personal_samples:
+        recommendations.append("还没有样本记录；演示前建议导入测试 FASTA 或 CSV/TSV 主档。")
+    if not templates:
+        recommendations.append("字段模板为空；建议先维护关键主档字段，避免导入后无法判断完整性。")
+    if not releases:
+        recommendations.append("还没有主库发布版本；交付前建议发布一个基线版本，便于回退。")
+    if failed_checks:
+        recommendations.append("存在资源或路径检查未通过；请先修复后再进行正式演示。")
+    return {
+        "status": "degraded" if failed_checks else "ready",
+        "generated_at": utc_now_iso(),
+        "checks": resource_checks,
+        "summary": {
+            "main_samples": main_samples,
+            "personal_samples": personal_samples,
+            "users": len(users),
+            "field_templates": len(templates),
+            "pending_submissions": len(pending_submissions),
+            "releases": len(releases),
+        },
+        "active_jobs": active_jobs,
+        "database": {"sqlite": sqlite_runtime},
+        "recommendations": recommendations,
+    }
+
+
+def path_status(label: str, path: Path, *, kind: str, writable: bool = False) -> dict[str, Any]:
+    exists = path.is_dir() if kind == "directory" else path.is_file()
+    can_write = True
+    if writable:
+        write_target = path if path.is_dir() else path.parent
+        can_write = write_target.exists() and os.access(write_target, os.W_OK)
+    status = "ok" if exists and can_write else "missing" if not exists else "read_only"
+    return {
+        "label": label,
+        "path": str(path),
+        "kind": kind,
+        "status": status,
+        "writable": can_write if writable else None,
+    }
+
+
 def normalized_scope(raw_scope: object) -> str:
     requested = str(raw_scope or "").strip()
     if session.get("role") == "admin" and requested in {"main", "personal"}:
@@ -2117,7 +2823,8 @@ def normalized_scope_for_acl(raw_scope: object, acl: dict[str, str]) -> str:
 
 
 def app_role(raw_role: object) -> str:
-    return "admin" if str(raw_role or "").strip() == "admin" else "user"
+    role = str(raw_role or "").strip()
+    return role if role in {"admin", "group_admin", "user"} else "user"
 
 
 def serialize_admin_user(user: dict[str, Any]) -> dict[str, Any]:
@@ -2145,52 +2852,325 @@ def human_bp(value: object) -> str:
     return f"{number} bp" if number > 0 else ""
 
 
+def safe_filename(value: object) -> str:
+    text = str(value or "sample").strip() or "sample"
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", text).strip("._") or "sample"
+
+
+def file_hash(path: Path, algorithm: str) -> str:
+    try:
+        digest = hashlib.new(algorithm)
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+    except Exception:
+        return ""
+
+
+def fasta_path_check(path_text: str) -> tuple[bool, str]:
+    path = Path(str(path_text or "").strip()).expanduser()
+    if not str(path_text or "").strip():
+        return False, "缺少 final_fasta_path"
+    if not path.is_file():
+        return False, f"final.fasta 不存在: {path}"
+    try:
+        has_header = False
+        has_sequence = False
+        with path.open("r", encoding="utf-8", errors="replace") as handle:
+            for raw_line in handle:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                if line.startswith(">"):
+                    has_header = True
+                    continue
+                if not has_header:
+                    return False, "不是合法 FASTA，首个序列前缺少 header"
+                if re.search(r"[A-Za-z]", line):
+                    has_sequence = True
+                    break
+        if not has_header:
+            return False, "不是合法 FASTA，缺少 header"
+        if not has_sequence:
+            return False, "FASTA 中没有序列"
+        return True, ""
+    except UnicodeError:
+        return False, "FASTA 文件无法按文本读取"
+    except OSError as exc:
+        return False, str(exc)
+
+
+def fasta_upload_check(upload: Any, *, max_bytes: int = 256 * 1024) -> tuple[bool, str]:
+    try:
+        stream = upload.stream
+        position = stream.tell()
+    except Exception:
+        position = None
+    try:
+        payload = upload.read(max_bytes + 1)
+        text = payload[:max_bytes].decode("utf-8", errors="replace")
+        has_header = False
+        has_sequence = False
+        for raw_line in text.splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            if line.startswith(">"):
+                has_header = True
+                continue
+            if not has_header:
+                return False, "不是合法 FASTA，首个序列前缺少 header"
+            if re.search(r"[A-Za-z]", line):
+                has_sequence = True
+                break
+        if not has_header:
+            return False, "不是合法 FASTA，缺少 header"
+        if not has_sequence:
+            return False, "FASTA 中没有序列"
+        return True, ""
+    finally:
+        try:
+            upload.stream.seek(position or 0)
+        except Exception:
+            pass
+
+
+def existing_sample_index(manager: SampleLibraryManager, *, scope: str, acl: dict[str, str]) -> dict[str, dict[str, Any]]:
+    records = manager.list_visible(scope=scope, **acl)
+    by_name: dict[str, dict[str, Any]] = {}
+    by_key: dict[str, dict[str, Any]] = {}
+    for record in records:
+        name = str(record.get("sample_name") or "").strip().lower()
+        if name and name not in by_name:
+            by_name[name] = record
+        key = str(record.get("sample_key") or "").strip()
+        if key:
+            by_key[key] = record
+    return {"by_name": by_name, "by_key": by_key}
+
+
+def build_preview_response(items: list[dict[str, Any]]) -> dict[str, Any]:
+    duplicate_count = sum(1 for item in items if item.get("duplicate"))
+    missing_fasta_count = sum(1 for item in items if item.get("reason_code") == "missing_fasta")
+    invalid_fasta_count = sum(1 for item in items if item.get("reason_code") == "invalid_fasta")
+    failed_count = sum(1 for item in items if item.get("status") == "failed")
+    importable_count = sum(1 for item in items if item.get("status") == "ready")
+    return {
+        "status": "ok",
+        "summary": {
+            "total_samples": len(items),
+            "importable_count": importable_count,
+            "failed_count": failed_count,
+            "duplicate_count": duplicate_count,
+            "missing_fasta_count": missing_fasta_count,
+            "invalid_fasta_count": invalid_fasta_count,
+        },
+        "duplicate_policy": (
+            "默认跳过同名已存在样本；覆盖必须由用户明确选择。"
+            "复用旧结果仅在输入 FASTA 指纹、软件版本和知识库版本与既有分析签名一致时允许。"
+        ),
+        "retry_hint": "修正失败原因后，可重新选择文件或重新上传表格继续导入；本预检结果不作为临床诊断结论。",
+        "items": items,
+    }
+
+
+def build_table_import_preview(
+    rows: list[dict[str, str]],
+    *,
+    scope: str,
+    manager: SampleLibraryManager,
+    acl: dict[str, str],
+) -> dict[str, Any]:
+    existing = existing_sample_index(manager, scope=scope, acl=acl)
+    seen_names: set[str] = set()
+    items: list[dict[str, Any]] = []
+    for index, row in enumerate(rows, start=2):
+        sample_name = str(row.get("sample_name") or "").strip()
+        fasta_path = str(row.get("final_fasta_path") or "").strip()
+        if not sample_name and not fasta_path:
+            continue
+        normalized_name = sample_name.lower()
+        duplicate_record = existing["by_name"].get(normalized_name) if normalized_name else None
+        batch_duplicate = bool(normalized_name and normalized_name in seen_names)
+        if normalized_name:
+            seen_names.add(normalized_name)
+        if not fasta_path:
+            status, reason, reason_code, fasta_valid = "failed", "缺少 final_fasta_path", "missing_fasta", False
+        else:
+            fasta_valid, reason = fasta_path_check(fasta_path)
+            status = "ready" if fasta_valid else "failed"
+            reason_code = "" if fasta_valid else ("missing_fasta" if "不存在" in reason else "invalid_fasta")
+        if duplicate_record or batch_duplicate:
+            reason = "同名样本已存在，默认导入时会跳过；覆盖需用户明确选择。" if status == "ready" else reason
+        items.append({
+            "sample_name": sample_name or fasta_filename_to_sample_name(fasta_path),
+            "row_or_file": str(index),
+            "status": status,
+            "reason": reason,
+            "reason_code": reason_code,
+            "duplicate": bool(duplicate_record or batch_duplicate),
+            "existing_sample_key": str((duplicate_record or {}).get("sample_key") or ""),
+            "fasta_valid": fasta_valid,
+        })
+    return build_preview_response(items)
+
+
+def build_fasta_import_preview(
+    uploads: list[Any],
+    *,
+    scope: str,
+    manager: SampleLibraryManager,
+    acl: dict[str, str],
+) -> dict[str, Any]:
+    existing = existing_sample_index(manager, scope=scope, acl=acl)
+    seen_names: set[str] = set()
+    allowed_suffixes = {".fasta", ".fa", ".fna", ".fas", ".ffn"}
+    items: list[dict[str, Any]] = []
+    for upload in uploads:
+        original_name = Path(upload.filename).name
+        suffix = Path(original_name).suffix.lower()
+        sample_name = fasta_filename_to_sample_name(original_name)
+        normalized_name = sample_name.lower()
+        duplicate_record = existing["by_name"].get(normalized_name)
+        batch_duplicate = normalized_name in seen_names
+        seen_names.add(normalized_name)
+        if suffix not in allowed_suffixes:
+            status, reason, reason_code, fasta_valid = "failed", "不是支持的 FASTA 文件", "invalid_fasta", False
+        else:
+            fasta_valid, reason = fasta_upload_check(upload)
+            status = "ready" if fasta_valid else "failed"
+            reason_code = "" if fasta_valid else "invalid_fasta"
+        if duplicate_record or batch_duplicate:
+            reason = "同名样本已存在，默认导入时会跳过；覆盖需用户明确选择。" if status == "ready" else reason
+        items.append({
+            "sample_name": sample_name,
+            "row_or_file": original_name,
+            "status": status,
+            "reason": reason,
+            "reason_code": reason_code,
+            "duplicate": bool(duplicate_record or batch_duplicate),
+            "existing_sample_key": str((duplicate_record or {}).get("sample_key") or ""),
+            "fasta_valid": fasta_valid,
+        })
+    return build_preview_response(items)
+
+
+def read_json_file(path: Path) -> dict[str, Any]:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def build_analysis_provenance(record: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
+    run = result.get("run") if isinstance(result.get("run"), dict) else {}
+    provenance_path = Path(metadata_value(record, "analysis_provenance_path") or run.get("provenance_path") or "")
+    log_path = Path(metadata_value(record, "analysis_log_path") or run.get("log_path") or "")
+    output_dir = Path(metadata_value(record, "analysis_output_dir") or run.get("run_dir") or "")
+    payload = read_json_file(provenance_path) if str(provenance_path) else {}
+    signature_payload = payload.get("signature_payload") if isinstance(payload.get("signature_payload"), dict) else {}
+    input_fasta = signature_payload.get("input_fasta") if isinstance(signature_payload.get("input_fasta"), dict) else {}
+    fasta_path = Path(str(record.get("final_fasta_path") or input_fasta.get("path") or "")).expanduser()
+    software_versions = payload.get("software_versions") if isinstance(payload.get("software_versions"), dict) else {}
+    database_versions = {
+        "pubmlst_blast_index": signature_payload.get("pubmlst_blast_index") or {},
+        "cgmlst_v3_profiles": signature_payload.get("cgmlst_v3_profiles") or {},
+        "delivery_resources": signature_payload.get("delivery_resources") or {},
+    }
+    failed_reason = result.get("message") if result.get("status") != "ok" else ""
+    if not failed_reason:
+        failed_reason = metadata_value(record, "analysis_skip_reason")
+    return {
+        "analysis_status": metadata_value(record, "analysis_status") or ("completed" if result.get("status") == "ok" else str(result.get("status") or "")),
+        "analysis_time": metadata_value(record, "analysis_time") or run.get("updated_at") or "",
+        "input_fasta_path": str(fasta_path) if str(fasta_path) != "." else "",
+        "input_fasta_md5": file_hash(fasta_path, "md5") if fasta_path.is_file() else "",
+        "input_fasta_sha256": input_fasta.get("sha256") or (file_hash(fasta_path, "sha256") if fasta_path.is_file() else ""),
+        "software_versions": software_versions,
+        "database_versions": database_versions,
+        "provenance_path": str(provenance_path) if str(provenance_path) != "." else "",
+        "pipeline_log_path": str(log_path) if str(log_path) != "." else "",
+        "analysis_output_dir": str(output_dir) if str(output_dir) != "." else "",
+        "failed_reason": failed_reason or "",
+        "disclaimer": "本结果用于科研和监测分析，不作为临床诊断结论。",
+    }
+
+
 def build_sample_analysis_result(record: dict[str, Any], project_root: Path) -> dict[str, Any]:
     sample_name = str(record.get("sample_name") or record.get("sample_key") or "").strip()
-    run_dir = find_latest_analysis_run(project_root, sample_name)
+    output_dir = scoped_analysis_output_dir(record, project_root)
+    run_dir = output_dir if output_dir and output_dir.is_dir() else find_latest_analysis_run(project_root, record)
     sample_dir = find_latest_sample_analysis_dir(run_dir, sample_name) if run_dir else None
     if not run_dir or not sample_dir:
-        return {
+        result = {
             "status": "missing",
             "sample": sample_analysis_record_summary(record),
             "message": "未找到 fasta-only 分析结果目录。",
         }
+        result["provenance"] = build_analysis_provenance(record, result)
+        return result
 
-    fasta_rows = read_delimited_rows(sample_dir / f"{sample_name}.fasum.tsv")
+    fasta_path = find_analysis_file(sample_dir, f"{sample_name}.fasum.tsv", "*.fasum.tsv")
+    mlst_path = find_analysis_file(sample_dir, f"{sample_name}_mlst.csv", "*_mlst.csv")
+    mlst_stat_path = find_analysis_file(sample_dir, f"{sample_name}.mlst_Stat.txt", "*.mlst_Stat.txt")
+    serotype_path = find_analysis_file(sample_dir, f"{sample_name}_serotype_result.tsv", "*_serotype_result.tsv")
+    amr_path = find_analysis_file(sample_dir, f"{sample_name}.neisseria_amr_calls.csv", "*.neisseria_amr_calls.csv")
+    card_path = find_analysis_file(sample_dir, f"{sample_name}.card.tsv", "*.card.tsv", "Assem_abricate_CARD.tsv", "Assem_abricate_CARD.txt")
+    vfdb_path = find_analysis_file(sample_dir, f"{sample_name}.vfdb.tsv", "*.vfdb.tsv", "Assem_abricate_VFDB.tsv", "Assem_abricate_VFDB.txt")
+    mge_path = find_analysis_file(sample_dir, f"{sample_name}.mge_risk_summary.tsv", "*.mge_risk_summary.tsv")
+    checkm_path = find_analysis_file(sample_dir, f"{sample_name}.checkm.tsv", "*.checkm.tsv")
+    pubmlst_best_path = find_analysis_file(sample_dir, f"{sample_name}.pubmlst_allele_best.tsv", "*.pubmlst_allele_best.tsv")
+    cgmlst_result_path = find_analysis_file(sample_dir, f"{sample_name}.cgmlst_v3_result.tsv", "*.cgmlst_v3_result.tsv")
+    cgmlst_profile_path = find_analysis_file(sample_dir, f"{sample_name}.cgmlst_v3_profile.tsv", "*.cgmlst_v3_profile.tsv")
+
+    fasta_rows = read_delimited_rows(fasta_path)
     fasta = fasta_rows[0] if fasta_rows else {}
-    mlst = parse_mlst_csv(sample_dir / f"{sample_name}_mlst.csv")
-    mlst_stat_rows = parse_mlst_stat(sample_dir / f"{sample_name}.mlst_Stat.txt")
+    mlst = parse_mlst_csv(mlst_path)
+    mlst_stat_rows = parse_mlst_stat(mlst_stat_path)
     merge_mlst_stat(mlst, mlst_stat_rows)
-    serotype_rows = read_delimited_rows(sample_dir / f"{sample_name}_serotype_result.tsv")
+    serotype_rows = read_delimited_rows(serotype_path)
     serotype = serotype_rows[0] if serotype_rows else {}
     serotype_summary = build_serotype_summary(serotype, record)
-    amr_rows = read_delimited_rows(sample_dir / f"{sample_name}.neisseria_amr_calls.csv")
-    card_rows = read_delimited_rows(sample_dir / f"{sample_name}.card.tsv")
-    vfdb_rows = read_delimited_rows(sample_dir / f"{sample_name}.vfdb.tsv")
-    mge_rows = read_delimited_rows(sample_dir / f"{sample_name}.mge_risk_summary.tsv")
+    nm_typing_interpretation = interpret_nm_typing(
+        st=mlst.get("st") or record.get("mlst_st"),
+        serogroup=serotype_summary.get("serogroup_display") or record.get("serotype_result"),
+        sample_source=record.get("sample_source"),
+        specimen=record.get("sample_type"),
+    )
+    amr_rows = read_delimited_rows(amr_path)
+    card_rows = read_delimited_rows(card_path)
+    vfdb_rows = read_delimited_rows(vfdb_path)
+    mge_rows = read_delimited_rows(mge_path)
     assembly_rows = read_delimited_rows(sample_dir / "Assem_info.tsv")
-    checkm_rows = read_delimited_rows(sample_dir / f"{sample_name}.checkm.tsv")
-    pubmlst_rows = normalize_locus_evidence_rows(read_delimited_rows(sample_dir / f"{sample_name}.pubmlst_allele_best.tsv"), "PubMLST allele")
+    checkm_rows = read_delimited_rows(checkm_path)
+    pubmlst_rows = normalize_locus_evidence_rows(read_delimited_rows(pubmlst_best_path, limit=5_000), "PubMLST allele")
+    pubmlst_total_rows = count_delimited_data_rows(pubmlst_best_path)
+    cgmlst_rows = read_delimited_rows(cgmlst_result_path)
+    cgmlst = cgmlst_rows[0] if cgmlst_rows else {}
     mlst_evidence_summary = build_mlst_evidence_summary(mlst.get("loci") or [])
 
     amr_called = [row for row in amr_rows if str(row.get("status") or "").lower() == "called"]
     mge_by_type = count_field(mge_rows, "gene_type")
     mge_by_risk = count_field(mge_rows, "risk_level")
     files = [
-        ("FASTA 摘要", sample_dir / f"{sample_name}.fasum.tsv"),
-        ("MLST", sample_dir / f"{sample_name}_mlst.csv"),
-        ("MLST 证据", sample_dir / f"{sample_name}.mlst_Stat.txt"),
-        ("血清型", sample_dir / f"{sample_name}_serotype_result.tsv"),
-        ("CARD", sample_dir / f"{sample_name}.card.tsv"),
-        ("VFDB", sample_dir / f"{sample_name}.vfdb.tsv"),
-        ("PubMLST allele", sample_dir / f"{sample_name}.pubmlst_allele_best.tsv"),
-        ("AMR 突变", sample_dir / f"{sample_name}.neisseria_amr_calls.csv"),
+        ("FASTA 摘要", fasta_path),
+        ("MLST", mlst_path),
+        ("MLST 证据", mlst_stat_path),
+        ("血清型", serotype_path),
+        ("CARD", card_path),
+        ("VFDB", vfdb_path),
+        ("PubMLST allele", pubmlst_best_path),
+        ("cgMLST v3 分型", cgmlst_result_path),
+        ("cgMLST v3 Profile", cgmlst_profile_path),
+        ("AMR 突变", amr_path),
         ("组装摘要", sample_dir / "Assem_info.tsv"),
-        ("CheckM", sample_dir / f"{sample_name}.checkm.tsv"),
-        ("MGE 风险", sample_dir / f"{sample_name}.mge_risk_summary.tsv"),
+        ("CheckM", checkm_path),
+        ("MGE 风险", mge_path),
         ("分析日志", run_dir / "sample_database_analysis.log"),
     ]
-    return {
+    result = {
         "status": "ok",
         "sample": sample_analysis_record_summary(record),
         "run": {
@@ -2205,6 +3185,7 @@ def build_sample_analysis_result(record: dict[str, Any], project_root: Path) -> 
             "n50": pick_first(fasta, "N50"),
             "gc_percent": pick_first(fasta, "GC(%)", "GC%"),
             "mlst_st": mlst.get("st") or record.get("mlst_st"),
+            "cgmlst_cgst": pick_first(cgmlst, "cgST"),
             "serogroup": serotype_summary["serogroup_display"],
             "card_count": len(card_rows),
             "vfdb_count": len(vfdb_rows),
@@ -2214,10 +3195,14 @@ def build_sample_analysis_result(record: dict[str, Any], project_root: Path) -> 
         "fasta": fasta,
         "typing": {
             "mlst": mlst,
+            "cgmlst_v3": cgmlst,
             "serotype": serotype,
             "serotype_summary": serotype_summary,
+            "nm_interpretation": nm_typing_interpretation,
             "mlst_stat": mlst_stat_rows,
             "pubmlst_alleles": pubmlst_rows,
+            "pubmlst_allele_preview_count": len(pubmlst_rows),
+            "pubmlst_allele_total_count": pubmlst_total_rows,
             "evidence_thresholds": {
                 "strong": LOCUS_EVIDENCE_STRONG_THRESHOLD,
                 "moderate": LOCUS_EVIDENCE_MODERATE_THRESHOLD,
@@ -2238,6 +3223,8 @@ def build_sample_analysis_result(record: dict[str, Any], project_root: Path) -> 
         },
         "files": [analysis_file_summary(label, path) for label, path in files],
     }
+    result["provenance"] = build_analysis_provenance(record, result)
+    return result
 
 
 def sample_analysis_record_summary(record: dict[str, Any]) -> dict[str, Any]:
@@ -2245,10 +3232,55 @@ def sample_analysis_record_summary(record: dict[str, Any]) -> dict[str, Any]:
         "sample_key": record.get("sample_key"),
         "sample_name": record.get("sample_name"),
         "genome_id": record.get("genome_id"),
+        "owner": record.get("owner"),
+        "owner_group": record.get("owner_group"),
+        "library_scope": record.get("library_scope"),
         "species_name": record.get("species_name") or record.get("mlst_species_name"),
         "sample_source": record.get("sample_source"),
         "collection_date": record.get("collection_date"),
     }
+
+
+def related_visible_analysis_results(
+    record: dict[str, Any],
+    *,
+    manager: SampleLibraryManager,
+    project_root: Path,
+    acl: dict[str, str],
+    limit: int = 8,
+) -> list[dict[str, Any]]:
+    sample_key = str(record.get("sample_key") or "").strip()
+    sample_name = str(record.get("sample_name") or "").strip()
+    genome_id = str(record.get("genome_id") or "").strip()
+    scope = normalized_scope(record.get("library_scope") or "main")
+    if not sample_name and not genome_id:
+        return []
+    related: list[dict[str, Any]] = []
+    for candidate in manager.list_visible(scope=scope, **acl):
+        candidate_key = str(candidate.get("sample_key") or "").strip()
+        if not candidate_key or candidate_key == sample_key:
+            continue
+        candidate_sample = str(candidate.get("sample_name") or "").strip()
+        candidate_genome = str(candidate.get("genome_id") or "").strip()
+        if sample_name and candidate_sample != sample_name and genome_id and candidate_genome != genome_id:
+            continue
+        if sample_name and not genome_id and candidate_sample != sample_name:
+            continue
+        if genome_id and not sample_name and candidate_genome != genome_id:
+            continue
+        if not metadata_value(candidate, "analysis_status"):
+            continue
+        candidate_result = build_sample_analysis_result(candidate, project_root)
+        if candidate_result.get("status") != "ok":
+            continue
+        related.append({
+            "sample": candidate_result.get("sample") or sample_analysis_record_summary(candidate),
+            "run": candidate_result.get("run") or {},
+            "metrics": candidate_result.get("metrics") or {},
+        })
+        if len(related) >= limit:
+            break
+    return related
 
 
 def analysis_file_summary(label: str, path: Path) -> dict[str, Any]:
@@ -2262,6 +3294,105 @@ def analysis_file_summary(label: str, path: Path) -> dict[str, Any]:
         "size_bytes": stat.st_size if stat else 0,
         "updated_at": datetime_from_timestamp(stat.st_mtime) if stat else "",
     }
+
+
+def delimited_text(rows: list[dict[str, Any]], keys: list[str] | None = None, *, delimiter: str = ",") -> str:
+    if keys is None:
+        keys = []
+        for row in rows:
+            for key in row.keys():
+                if key not in keys:
+                    keys.append(key)
+    output = io.StringIO()
+    writer = csv.DictWriter(output, fieldnames=keys, delimiter=delimiter, extrasaction="ignore")
+    writer.writeheader()
+    for row in rows:
+        writer.writerow({key: row.get(key, "") for key in keys})
+    return output.getvalue()
+
+
+def text_kv(payload: dict[str, Any]) -> str:
+    lines: list[str] = []
+    for key, value in payload.items():
+        if isinstance(value, (dict, list)):
+            value = json.dumps(value, ensure_ascii=False, sort_keys=True)
+        lines.append(f"{key}: {value}")
+    return "\n".join(lines) + "\n"
+
+
+def write_zip_text(zf: zipfile.ZipFile, name: str, content: str, missing_notes: list[str]) -> None:
+    if not content.strip():
+        missing_notes.append(f"{name}: 没有可写入的数据")
+        content = "note\n没有可写入的数据\n"
+    zf.writestr(name, content)
+
+
+def build_review_package_zip(record: dict[str, Any], result: dict[str, Any], project_root: Path) -> io.BytesIO:
+    if "provenance" not in result:
+        result = dict(result)
+        result["provenance"] = build_analysis_provenance(record, result)
+    sample = result.get("sample") if isinstance(result.get("sample"), dict) else sample_analysis_record_summary(record)
+    metrics = result.get("metrics") if isinstance(result.get("metrics"), dict) else {}
+    provenance = result.get("provenance") if isinstance(result.get("provenance"), dict) else {}
+    typing = result.get("typing") if isinstance(result.get("typing"), dict) else {}
+    amr = result.get("amr") if isinstance(result.get("amr"), dict) else {}
+    virulence = result.get("virulence") if isinstance(result.get("virulence"), dict) else {}
+    mge = result.get("mge") if isinstance(result.get("mge"), dict) else {}
+    assembly = result.get("assembly") if isinstance(result.get("assembly"), dict) else {}
+    missing_notes: list[str] = []
+
+    summary_row = {
+        "disclaimer": "本结果用于科研和监测分析，不作为临床诊断结论。",
+        "sample_key": sample.get("sample_key") or record.get("sample_key") or "",
+        "sample_name": sample.get("sample_name") or record.get("sample_name") or "",
+        "genome_id": sample.get("genome_id") or record.get("genome_id") or "",
+        "analysis_status": provenance.get("analysis_status") or result.get("status") or "",
+        "mlst": metrics.get("mlst_st") or record.get("mlst_st") or "",
+        "serogroup": metrics.get("serogroup") or record.get("serotype_result") or "",
+        "amr_mutation_count": metrics.get("amr_mutation_count") or record.get("amr_mutation_count") or "",
+        "virulence_gene_count": metrics.get("vfdb_count") or record.get("virulence_count") or "",
+        "mge_count": metrics.get("mge_risk_count") or "",
+        "analysis_time": provenance.get("analysis_time") or "",
+        "input_fasta_md5": provenance.get("input_fasta_md5") or "",
+        "input_fasta_sha256": provenance.get("input_fasta_sha256") or "",
+    }
+    mlst_row = {
+        **(typing.get("mlst") if isinstance(typing.get("mlst"), dict) else {}),
+        "serogroup": metrics.get("serogroup") or "",
+        "cgmlst_cgst": metrics.get("cgmlst_cgst") or "",
+    }
+    assembly_rows = []
+    if isinstance(assembly.get("checkm"), dict) and assembly.get("checkm"):
+        assembly_rows.append({"source": "checkm", **assembly["checkm"]})
+    assembly_rows.extend(assembly.get("contigs") or [])
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+        write_zip_text(zf, "sample_summary.csv", delimited_text([summary_row]), missing_notes)
+        write_zip_text(zf, "analysis_result.csv", delimited_text([summary_row]), missing_notes)
+        write_zip_text(zf, "mlst_result.tsv", delimited_text([mlst_row], delimiter="\t"), missing_notes)
+        write_zip_text(zf, "resistance_mutation.tsv", delimited_text(amr.get("mutations") or [], delimiter="\t"), missing_notes)
+        write_zip_text(zf, "virulence_gene.tsv", delimited_text(virulence.get("genes") or [], delimiter="\t"), missing_notes)
+        write_zip_text(zf, "mge_result.tsv", delimited_text(mge.get("rows") or [], delimiter="\t"), missing_notes)
+        write_zip_text(zf, "assembly_qc.tsv", delimited_text(assembly_rows, delimiter="\t"), missing_notes)
+        zf.writestr("software_versions.txt", text_kv(provenance.get("software_versions") or {}))
+        zf.writestr("database_versions.txt", text_kv(provenance.get("database_versions") or {}))
+        log_path = Path(str(provenance.get("pipeline_log_path") or ""))
+        if log_path.is_file():
+            zf.writestr("pipeline_log.txt", log_path.read_text(encoding="utf-8", errors="replace"))
+        else:
+            missing_notes.append("pipeline_log.txt: 未找到分析日志")
+            zf.writestr("pipeline_log.txt", "未找到分析日志\n")
+        failed_reason = str(provenance.get("failed_reason") or "")
+        if missing_notes:
+            failed_reason = "\n".join([failed_reason, *missing_notes]).strip()
+        zf.writestr("failed_reason.txt", failed_reason or "未记录失败原因；如结果为空，请核对分析状态和证据文件。\n")
+        zf.writestr(
+            "input_fasta_md5.txt",
+            f"md5: {provenance.get('input_fasta_md5') or ''}\nsha256: {provenance.get('input_fasta_sha256') or ''}\n",
+        )
+    buffer.seek(0)
+    return buffer
 
 
 def build_serotype_summary(serotype: dict[str, str], record: dict[str, Any]) -> dict[str, str]:
@@ -2463,29 +3594,89 @@ def list_amr_site_versions(table_path: Path) -> list[dict[str, Any]]:
     return versions
 
 
-def find_latest_analysis_run(project_root: Path, sample_name: str) -> Path | None:
-    sample_root = project_root / "analysis_runs" / sample_name
-    if not sample_root.is_dir():
-        return None
-    candidates = [
-        path for path in sample_root.iterdir()
-        if path.is_dir() and (path / "fastq_analysis").is_dir()
-    ]
+def find_latest_analysis_run(project_root: Path, record: dict[str, Any]) -> Path | None:
+    candidates: list[Path] = []
+    for sample_root in analysis_run_roots(project_root, record):
+        if not sample_root.is_dir():
+            continue
+        direct_output = sample_root / "fasta_only"
+        if (direct_output / "fastq_analysis").is_dir():
+            candidates.append(direct_output)
+        candidates.extend([
+            path for path in sample_root.iterdir()
+            if path.is_dir() and (path / "fastq_analysis").is_dir()
+        ])
     if not candidates:
         return None
     candidates.sort(key=lambda path: path.stat().st_mtime, reverse=True)
     return candidates[0]
+
+
+def analysis_run_roots(project_root: Path, record: dict[str, Any]) -> list[Path]:
+    return [analysis_run_root(project_root, record)]
+
+
+def scoped_analysis_output_dir(record: dict[str, Any], project_root: Path) -> Path | None:
+    output_dir_text = metadata_value(record, "analysis_output_dir")
+    if not output_dir_text:
+        return None
+    output_dir = Path(output_dir_text).expanduser().resolve()
+    expected_root = analysis_run_root(project_root, record).resolve()
+    try:
+        output_dir.relative_to(expected_root)
+        return output_dir
+    except ValueError:
+        pass
+    if is_admin_owned_main_record(record) and is_explicit_legacy_analysis_dir(output_dir, record, project_root):
+        return output_dir
+    return None
+
+
+def is_admin_owned_main_record(record: dict[str, Any]) -> bool:
+    owner = str(record.get("owner") or "").strip()
+    scope = str(record.get("library_scope") or "main").strip() or "main"
+    return owner == "admin" and scope == "main"
+
+
+def is_explicit_legacy_analysis_dir(output_dir: Path, record: dict[str, Any], project_root: Path) -> bool:
+    legacy_base = (project_root / "analysis_runs").resolve()
+    try:
+        relative = output_dir.resolve().relative_to(legacy_base)
+    except ValueError:
+        return False
+    if not relative.parts or relative.parts[0] == "by_user":
+        return False
+    allowed_names = {
+        str(record.get("sample_name") or "").strip(),
+        str(record.get("genome_id") or "").strip(),
+    }
+    allowed_names.discard("")
+    return bool(allowed_names) and relative.parts[0] in allowed_names
 
 
 def find_latest_sample_analysis_dir(run_dir: Path, sample_name: str) -> Path | None:
     direct = run_dir / "fastq_analysis" / sample_name
     if direct.is_dir():
         return direct
+    if not (run_dir / "fastq_analysis").is_dir():
+        return None
     candidates = [path for path in (run_dir / "fastq_analysis").iterdir() if path.is_dir()]
     if not candidates:
         return None
     candidates.sort(key=lambda path: path.stat().st_mtime, reverse=True)
     return candidates[0]
+
+
+def find_analysis_file(sample_dir: Path, expected_name: str, *fallback_patterns: str) -> Path:
+    expected = sample_dir / expected_name
+    if expected.is_file():
+        return expected
+    for pattern in fallback_patterns:
+        candidates = [path for path in sample_dir.glob(pattern) if path.is_file()]
+        if candidates:
+            candidates.sort(key=lambda path: (path.stat().st_mtime, path.name), reverse=True)
+            return candidates[0]
+    return expected
 
 
 def read_delimited_rows(path: Path, *, limit: int = 500) -> list[dict[str, str]]:
@@ -2503,6 +3694,13 @@ def read_delimited_rows(path: Path, *, limit: int = 500) -> list[dict[str, str]]
         if len(rows) >= limit:
             break
     return rows
+
+
+def count_delimited_data_rows(path: Path) -> int:
+    if not path.is_file():
+        return 0
+    with path.open("r", encoding="utf-8-sig", errors="replace") as handle:
+        return max(0, sum(1 for line in handle if line.strip()) - 1)
 
 
 def parse_mlst_csv(path: Path) -> dict[str, Any]:
@@ -2694,7 +3892,7 @@ def datetime_from_timestamp(value: float) -> str:
 
 def build_neighborhood_row(record: dict[str, Any], center_gene: str, flank_bp: int, project_root: Path) -> dict[str, Any]:
     sample_name = str(record.get("sample_name") or record.get("sample_key") or "").strip()
-    gff_path = find_sample_gff(project_root, sample_name)
+    gff_path = find_sample_gff(project_root, record)
     if not gff_path:
         return {"sample_key": record.get("sample_key") or sample_name, "sample_name": sample_name, "status": "missing_annotation", "message": "未找到 CDS/GFF 注释文件", "genes": []}
     genes = parse_cds_gff(gff_path)
@@ -2745,7 +3943,7 @@ def build_gene_neighborhood_blast_links(rows: list[dict[str, Any]], identity_thr
 def blast_candidate_genes(row: dict[str, Any]) -> list[dict[str, Any]]:
     return [
         gene for gene in row.get("genes") or []
-        if gene.get("sequence") and not is_generic_gene_product(str(gene.get("product") or ""))
+        if gene.get("sequence")
     ]
 
 
@@ -2756,7 +3954,7 @@ def run_gene_neighborhood_blast_pair(
     subject_genes: list[dict[str, Any]],
     identity_threshold: float,
 ) -> list[dict[str, Any]]:
-    blastn = shutil.which("blastn") or "/opt/homebrew/Caskroom/mambaforge/base/envs/nm_fasta_pipeline/bin/blastn"
+    blastn = os.environ.get("NM_BLASTN_BIN") or shutil.which("blastn") or "blastn"
     if Path(blastn).is_file() or shutil.which(blastn):
         try:
             return run_gene_neighborhood_blastn(upper_row, lower_row, query_genes, subject_genes, blastn, identity_threshold)
@@ -2787,7 +3985,7 @@ def run_gene_neighborhood_blastn(
                 "-outfmt", "6 qseqid sseqid pident length qlen slen evalue bitscore",
                 "-dust", "no",
                 "-perc_identity", str(identity_threshold),
-                "-max_target_seqs", "5",
+                "-max_target_seqs", str(max(1, len(subject_genes))),
             ],
             check=False,
             capture_output=True,
@@ -2807,8 +4005,6 @@ def run_gene_neighborhood_blastn(
             query_gene = query_by_id.get(query_id)
             subject_gene = subject_by_id.get(subject_id)
             if not query_gene or not subject_gene:
-                continue
-            if gene_product_key(query_gene) != gene_product_key(subject_gene):
                 continue
             pident = safe_float(parts[2])
             align_len = safe_float(parts[3])
@@ -2837,14 +4033,12 @@ def run_gene_neighborhood_local_identity(
     identity_threshold: float,
 ) -> list[dict[str, Any]]:
     links: list[dict[str, Any]] = []
-    subjects_by_product: dict[str, list[dict[str, Any]]] = {}
-    for gene in subject_genes:
-        subjects_by_product.setdefault(gene_product_key(gene), []).append(gene)
     for query_gene in query_genes:
-        for subject_gene in subjects_by_product.get(gene_product_key(query_gene), []):
+        for subject_gene in subject_genes:
             identity = simple_sequence_identity(str(query_gene.get("sequence") or ""), str(subject_gene.get("sequence") or ""))
-            if identity >= identity_threshold:
-                links.append(make_gene_neighborhood_blast_link(upper_row, lower_row, query_gene, subject_gene, identity, 1.0, "local_identity"))
+            coverage = simple_sequence_coverage(str(query_gene.get("sequence") or ""), str(subject_gene.get("sequence") or ""))
+            if identity >= identity_threshold and coverage >= 0.5:
+                links.append(make_gene_neighborhood_blast_link(upper_row, lower_row, query_gene, subject_gene, identity, coverage, "local_identity"))
     return links
 
 
@@ -2952,12 +4146,18 @@ def simple_sequence_identity(query: str, subject: str) -> float:
     return matches / length * 100.0
 
 
+def simple_sequence_coverage(query: str, subject: str) -> float:
+    if not query or not subject:
+        return 0.0
+    return min(len(query), len(subject)) / max(1, max(len(query), len(subject)))
+
+
 def collect_neighborhood_gene_options(records: list[dict[str, Any]], project_root: Path) -> list[dict[str, Any]]:
     counts: dict[str, dict[str, Any]] = {}
     product_counts: dict[str, dict[str, Any]] = {}
     for record in records:
         sample_name = str(record.get("sample_name") or record.get("sample_key") or "").strip()
-        gff_path = find_sample_gff(project_root, sample_name)
+        gff_path = find_sample_gff(project_root, record)
         if not gff_path:
             continue
         for gene in parse_cds_gff(gff_path):
@@ -2997,8 +4197,9 @@ def is_generic_gene_product(product: str) -> bool:
     return lowered in {"hypothetical protein", "putative protein", "uncharacterized protein"} or lowered.startswith("hypothetical ") or lowered.startswith("putative ")
 
 
-def find_sample_gff(project_root: Path, sample_name: str) -> Path | None:
-    sample_root = project_root / "analysis_runs" / sample_name
+def find_sample_gff(project_root: Path, record: dict[str, Any]) -> Path | None:
+    output_dir = scoped_analysis_output_dir(record, project_root)
+    sample_root = output_dir if output_dir and output_dir.is_dir() else analysis_run_root(project_root, record)
     if not sample_root.is_dir():
         return None
     candidates = list(sample_root.glob("**/*.CDS.gff")) + list(sample_root.glob("**/*.gene.gff"))
@@ -3071,12 +4272,21 @@ def find_center_gene(genes: list[dict[str, Any]], query: str) -> dict[str, Any] 
     return None
 
 
+def fasta_filename_to_sample_name(filename: str) -> str:
+    sample_name = re.sub(r"\.(?:fasta|fa|fna|fas|ffn)$", "", Path(filename).name, flags=re.IGNORECASE)
+    sample_name = re.sub(r"\.final$", "", sample_name, flags=re.IGNORECASE).strip()
+    return sample_name or "unnamed-sample"
+
+
 def parse_upload_table(filename: str, content: bytes) -> list[dict[str, str]]:
     suffix = Path(filename).suffix.lower()
     if suffix not in {".csv", ".tsv", ".txt"}:
         raise ValidationError("独立版批量导入只接受 CSV / TSV / TXT")
     text = content.decode("utf-8-sig")
-    delimiter = "\t" if suffix in {".tsv", ".txt"} or "\t" in text.splitlines()[0] else ","
+    lines = text.splitlines()
+    if not lines or not text.strip():
+        raise ValidationError("导入表格不能为空")
+    delimiter = "\t" if suffix in {".tsv", ".txt"} or "\t" in lines[0] else ","
     reader = csv.DictReader(io.StringIO(text), delimiter=delimiter)
     return [{str(k or "").strip(): str(v or "").strip() for k, v in row.items()} for row in reader]
 
@@ -4338,7 +5548,7 @@ def tree_record_pubmlst_alleles(record: dict[str, Any]) -> dict[str, str]:
 
 
 def discover_pubmlst_allele_best_path(record: dict[str, Any]) -> Path:
-    analysis_root = APP_ROOT / "data" / "analysis_runs"
+    analysis_root = DATA_ROOT / "analysis_runs"
     candidates = [
         str(record.get("sample_name") or "").strip(),
         str(record.get("genome_id") or "").strip(),
@@ -4646,4 +5856,6 @@ app = create_app()
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", "5070"))
-    app.run(host="127.0.0.1", port=port, debug=True)
+    host = os.environ.get("SAMPLE_DB_HOST", "127.0.0.1")
+    debug = os.environ.get("SAMPLE_DB_DEBUG", "0") == "1"
+    app.run(host=host, port=port, debug=debug)

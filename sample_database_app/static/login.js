@@ -31,6 +31,7 @@ form?.addEventListener("submit", async (event) => {
   try {
     const response = await fetch("/api/login", {
       method: "POST",
+      credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         username: usernameInput.value.trim(),
@@ -41,7 +42,7 @@ form?.addEventListener("submit", async (event) => {
     if (!response.ok) {
       throw new Error(data.error || "登录失败");
     }
-    window.location.href = "/";
+    window.location.href = loginRedirectTarget();
   } catch (error) {
     setError(error.message || "登录失败");
     passwordInput.focus();
@@ -50,6 +51,12 @@ form?.addEventListener("submit", async (event) => {
     submitButton.querySelector("span").textContent = "进入数据库";
   }
 });
+
+function loginRedirectTarget() {
+  const hash = window.location.hash || "";
+  if (!hash || hash === "#") return "/";
+  return `/${hash}`;
+}
 
 function setError(message) {
   if (!errorBox) return;
@@ -66,7 +73,7 @@ async function refreshIdentityPreview() {
   }
   renderIdentityPreview({ loading: true });
   try {
-    const response = await fetch(`/api/login/profile?username=${encodeURIComponent(username)}`);
+    const response = await fetch(`/api/login/profile?username=${encodeURIComponent(username)}`, { credentials: "same-origin" });
     const data = await response.json().catch(() => ({}));
     if (requestId !== identityRequestId) return;
     renderIdentityPreview(response.ok ? data : null);

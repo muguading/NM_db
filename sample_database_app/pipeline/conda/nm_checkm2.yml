@@ -1,0 +1,9 @@
+name: checkm2
+channels:
+  - conda-forge
+  - bioconda
+  - defaults
+dependencies:
+  - checkm2=1.1.0
+  - diamond
+  - prodigal

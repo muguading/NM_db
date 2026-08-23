@@ -11,6 +11,7 @@ venv/
 node_modules/
 dist/
 build/
+dist/
 
 .codex/
 .impeccable.md
@@ -29,3 +30,17 @@ sample_database_app/public/zika-tutorial/
 
 # Local helper/output folders.
 stitch_meningitis_resistance_genome_database/
+
+# Local development/test metadata.
+.pytest_cache/
+.serena/project.local.yml
+
+# Local copyright-registration source material and generated documents.
+/软著材料/
+
+# Local Codex/agent instructions; repository instructions are maintained separately.
+/AGENTS.md
+
+# Local database indexes and raw database dumps (multi-gigabyte generated data).
+/bigsdb.txt
+/sample_database_app/uniref100.KO.1.dmnd

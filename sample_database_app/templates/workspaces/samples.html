@@ -1,0 +1,103 @@
+<section id="database-tab" class="tab-panel active" data-main-panel>
+              <section class="panel database-panel">
+                <div class="panel-head">
+                  <div>
+                    <p class="section-kicker">样本主档</p>
+                    <h2>脑膜炎奈瑟基因组数据库</h2>
+                  </div>
+                  <div class="database-panel-head-side">
+                    <div class="modal-head-actions database-head-actions">
+                      <button id="open-local-import-modal" class="primary-button" type="button">本地导入</button>
+                      <details class="action-dropdown database-head-dropdown">
+                        <summary class="ghost-button" role="button">更多操作</summary>
+                        <div class="action-dropdown-menu">
+                          <button id="open-batch-import-modal" class="action-dropdown-item" type="button">批量导入</button>
+                          <button id="open-database-field-template" class="action-dropdown-item" type="button">数据库字段模板</button>
+                          <button id="open-database-release-modal" class="action-dropdown-item" type="button">发布版本</button>
+                          <button id="refresh-database-button" class="action-dropdown-item" type="button">刷新列表</button>
+                        </div>
+                      </details>
+                    </div>
+                  </div>
+                </div>
+
+                <details id="database-filter-panel" class="database-filter-panel">
+                  <summary>
+                    <span class="database-filter-panel-title">主栏筛选</span>
+                    <span id="database-filter-panel-summary" class="database-filter-panel-summary">全部样本</span>
+                    <span class="database-filter-panel-state" aria-hidden="true">展开</span>
+                  </summary>
+                  <div id="database-toolbar" class="database-toolbar">
+                    <label class="queue-toolbar-field">
+                      <span>搜索</span>
+                      <input id="database-search" type="search" placeholder="样本名称、任务、物种、用户">
+                    </label>
+                    <label id="database-archive-quickfilters" class="database-archive-quickfilters">
+                      <span>主档筛选</span>
+                      <select id="database-archive-filter-select" class="surveillance-map-scope surveillance-select">
+                        <option value="">全部样本</option>
+                        <option value="__analysis_pending__">未进行 FASTA 分析</option>
+                        <option value="__complete__">主档完整</option>
+                        <option value="__missing_recommended__">缺推荐项</option>
+                        <option value="__missing_required__">缺关键字段</option>
+                      </select>
+                    </label>
+                    <div class="database-structured-filters" aria-label="分型与质量筛选">
+                      <label class="queue-toolbar-field database-structured-field">
+                        <span>ST</span>
+                        <input id="database-mlst-st-filter" type="text" inputmode="numeric" placeholder="74">
+                      </label>
+                      <label class="queue-toolbar-field database-structured-field">
+                        <span>血清型</span>
+                        <input id="database-serotype-filter" type="text" placeholder="B">
+                      </label>
+                      <label class="queue-toolbar-field database-quality-field">
+                        <span>完整性 ≥</span>
+                        <input id="database-completeness-min" type="number" min="0" max="100" step="0.1" inputmode="decimal" placeholder="90">
+                      </label>
+                      <label class="queue-toolbar-field database-quality-field">
+                        <span>污染率 ≤</span>
+                        <input id="database-contamination-max" type="number" min="0" max="100" step="0.1" inputmode="decimal" placeholder="5">
+                      </label>
+                    </div>
+                    <button id="database-clear-filters-button" class="ghost-button database-clear-filters-button" type="button">清除筛选</button>
+                    <div class="database-library-tabs" role="tablist" aria-label="样本库类型切换">
+                      <button id="database-library-main" class="database-library-tab active" type="button" data-database-library="main">主数据库</button>
+                    </div>
+                  </div>
+                </details>
+                <div id="database-advanced-filter-builder" class="database-advanced-filter-builder" aria-label="高级组合筛选"></div>
+                <div id="database-cohort-view-bar" class="database-cohort-view-bar" aria-label="科研队列保存视图"></div>
+
+                <div id="database-operation-result" class="operation-result-card hidden" aria-live="polite"></div>
+
+                <div id="database-samples-panel" class="database-section-panel active">
+                  <div class="database-sample-view-tabs" role="tablist" aria-label="样本数据库视图切换">
+                    <button class="database-sample-view-tab active" type="button" data-database-sample-view="business">业务使用视图</button>
+                    <button class="database-sample-view-tab" type="button" data-database-sample-view="governance">数据库治理视图</button>
+                  </div>
+                  <div id="database-sample-view-business" class="database-sample-view-panel active">
+                    <div id="database-list" class="database-list"></div>
+                  </div>
+                  <div id="database-sample-view-governance" class="database-sample-view-panel">
+                    <div id="database-submissions-inline" class="database-submissions"></div>
+                  </div>
+                  
+                </div>
+
+                
+
+                <div id="database-report-panel" class="database-section-panel" hidden>
+                  <section class="database-report-screen">
+                    <div class="database-report-head">
+                      <div>
+                        <p class="section-kicker">报告统计</p>
+                        <h3>报告统计</h3>
+                        <p class="field-note">独立版保留轻量摘要，避免把原任务报告系统整套拖入。</p>
+                      </div>
+                    </div>
+                    <div id="database-report-content" class="database-report-content"></div>
+                  </section>
+                </div>
+              </section>
+            </section>

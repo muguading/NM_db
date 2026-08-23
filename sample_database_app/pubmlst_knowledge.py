@@ -18,8 +18,14 @@ from urllib.request import Request, urlopen
 
 
 BASE_URL = "https://rest.pubmlst.org/db/pubmlst_neisseria_seqdef"
-DEFAULT_ROOT = Path(__file__).resolve().parent / "data" / "pubmlst" / "neisseria_meningitidis_api"
+DEFAULT_ROOT = Path(
+    os.environ.get(
+        "NM_PUBMLST_ROOT",
+        str(Path(__file__).resolve().parent / "data" / "pubmlst" / "neisseria_meningitidis_api"),
+    )
+).expanduser()
 BLAST_DB_DIR_NAME = "allele_dbs"
+PUBMLST_EXACT_INDEX_NAME = "exact_allele_index.json"
 UPDATE_CHECKPOINT_NAME = "update_checkpoint.json"
 VERSION_DIR_NAME = "versions"
 VERSION_FILES_DIR_NAME = "files"
@@ -1263,8 +1269,9 @@ def build_pubmlst_blast_databases(
             if safe_filename(str(item.get("safe_name") or item.get("locus") or "")) in target_safe_name_set
         ]
     makeblastdb = (
-        shutil.which("makeblastdb")
-        or str(Path("/opt/homebrew/Caskroom/mambaforge/base/envs/nm_fasta_pipeline/bin/makeblastdb"))
+        os.environ.get("NM_MAKEBLASTDB_BIN")
+        or shutil.which("makeblastdb")
+        or "makeblastdb"
     )
     jobs: list[dict[str, Any]] = []
     for item in nucleotide_records:
@@ -1290,6 +1297,9 @@ def build_pubmlst_blast_databases(
                 "rebuilt_count": 0,
                 "skipped_reason": "目标 locus 中没有 nucleotide FASTA 需要重建",
                 "target_safe_names": sorted(target_safe_name_set),
+                "exact_index": existing_state.get("exact_index") or str(blast_dir / PUBMLST_EXACT_INDEX_NAME),
+                "exact_index_locus_count": existing_state.get("exact_index_locus_count", 0),
+                "exact_index_allele_count": existing_state.get("exact_index_allele_count", 0),
             }
             (blast_dir / "blast_db.json").write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
             _report_progress(progress_callback, phase="building_blast", completed=0, total=0, message="变化 locus 不需要重建 nucleotide BLAST 库")
@@ -1349,6 +1359,7 @@ def build_pubmlst_blast_databases(
             if isinstance(item, dict) and safe_filename(str(item.get("safe_name") or item.get("locus") or "")) not in target_safe_name_set
         ]
         errors = [*previous_errors, *errors]
+    exact_index_state = _write_pubmlst_exact_index(blast_dir / PUBMLST_EXACT_INDEX_NAME, dbs, root)
     finished_at = datetime.now(timezone.utc).isoformat()
     sequence_count = sum(int(item.get("sequence_count") or 0) for item in dbs)
     state = {
@@ -1361,6 +1372,9 @@ def build_pubmlst_blast_databases(
         "db_count": len(dbs),
         "locus_count": len(dbs),
         "sequence_count": sequence_count,
+        "exact_index": exact_index_state.get("path", ""),
+        "exact_index_locus_count": exact_index_state.get("locus_count", 0),
+        "exact_index_allele_count": exact_index_state.get("allele_count", 0),
         "error_count": len(errors),
         "errors": errors,
         "dbs": dbs,
@@ -1372,6 +1386,87 @@ def build_pubmlst_blast_databases(
     if not dbs:
         raise RuntimeError("makeblastdb 未成功构建任何 locus BLAST 库")
     return state
+
+
+def _write_pubmlst_exact_index(index_path: Path, dbs: list[dict[str, Any]], root: Path) -> dict[str, Any]:
+    loci: list[dict[str, Any]] = []
+    allele_count = 0
+    seed_length = 16
+    for db in sorted(dbs, key=lambda item: str(item.get("locus") or item.get("safe_name") or "").lower()):
+        normalized_fasta = Path(str(db.get("normalized_fasta") or ""))
+        if not normalized_fasta.is_file():
+            continue
+        locus = str(db.get("locus") or db.get("safe_name") or "").strip()
+        safe_name = str(db.get("safe_name") or db.get("locus") or "").strip()
+        alleles: list[dict[str, Any]] = []
+        for header, sequence in _iter_exact_index_fasta_records(normalized_fasta):
+            alleles.append({
+                "allele": _safe_fasta_id(header),
+                "length": len(sequence),
+                "seed": sequence[:seed_length],
+                "sequence_hash": hashlib.sha256(sequence.encode("ascii")).hexdigest(),
+                "canonical_sequence_hash": hashlib.sha256(min(sequence, _reverse_complement(sequence)).encode("ascii")).hexdigest(),
+            })
+        if not alleles:
+            continue
+        allele_count += len(alleles)
+        loci.append({
+            "locus": locus,
+            "safe_name": safe_name,
+            "normalized_fasta": str(normalized_fasta),
+            "allele_count": len(alleles),
+            "alleles": alleles,
+        })
+    payload = {
+        "version": 2,
+        "index_format": "embedded_hash",
+        "built_at": datetime.now(timezone.utc).isoformat(),
+        "root": str(root),
+        "seed_length": seed_length,
+        "locus_count": len(loci),
+        "allele_count": allele_count,
+        "loci": loci,
+    }
+    index_path.parent.mkdir(parents=True, exist_ok=True)
+    index_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {"path": str(index_path), "locus_count": len(loci), "allele_count": allele_count}
+
+
+def _iter_exact_index_fasta_records(path: Path):
+    current_header = ""
+    sequence_parts: list[str] = []
+
+    def flush():
+        if not current_header:
+            return None
+        sequence = "".join(sequence_parts).replace(" ", "").replace("-", "").replace(".", "").upper()
+        if not sequence:
+            return None
+        return current_header, sequence
+
+    with path.open("r", encoding="utf-8", errors="replace") as handle:
+        for raw_line in handle:
+            line = raw_line.strip()
+            if not line:
+                continue
+            if line.startswith(">"):
+                record = flush()
+                if record:
+                    yield record
+                current_header = line[1:].strip()
+                sequence_parts = []
+            else:
+                sequence_parts.append(line)
+        record = flush()
+        if record:
+            yield record
+
+
+_REVERSE_COMPLEMENT_TABLE = str.maketrans("ACGTRYSWKMBDHVNacgtryswkmbdhvn", "TGCAYRSWMKVHDBNtgcayrswmkvhdbn")
+
+
+def _reverse_complement(sequence: str) -> str:
+    return sequence.translate(_REVERSE_COMPLEMENT_TABLE)[::-1].upper()
 
 
 def _report_progress(progress_callback: ProgressCallback | None, **event: Any) -> None:

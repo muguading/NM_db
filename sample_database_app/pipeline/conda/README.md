@@ -53,7 +53,8 @@ CONDA_SUBDIR=osx-64 mamba create -y -n nm_fasta_pipeline \
   -c conda-forge -c bioconda --override-channels \
   python=3.10 pip pandas numpy biopython openpyxl seqkit prokka samtools \
   bedtools abricate kraken2 mlst mummer staramr diamond minimap2 bwa \
-  mosdepth bcftools blast barrnap aragorn prodigal perl perl-bioperl
+  mosdepth bcftools blast parallel barrnap aragorn prodigal perl perl-bioperl \
+  perl-xml-simple
 ```
 
 ## 3. 移动元件环境
@@ -66,7 +67,36 @@ TensorFlow 等大依赖，和核心 FASTA 环境分开更稳：
 CONDA_SUBDIR=osx-64 mamba env create -f sample_database_app/pipeline/conda/nm_mge.yml
 ```
 
-## 4. 可选辅助环境
+## 4. CheckM2 质量评估环境
+
+FASTA-only 流程会优先尝试使用名为 `checkm2` 的环境计算完整性与污染率。环境存在且
+`checkm2 predict` 成功时，结果会写入 `*.assemble.result.tsv` 并回填样本主档；环境缺失、数据库缺失或运行失败时，
+流程继续完成，完整性与污染率保持 `-`。
+
+推荐单独创建环境，避免 CheckM2 与主分析环境发生依赖冲突：
+
+```bash
+micromamba create -y -n checkm2 -f sample_database_app/pipeline/conda/nm_checkm2.yml
+```
+
+`nm_checkm2.yml` 固定使用 `checkm2=1.1.0`，与当前 `uniref100.KO.1.dmnd` 数据库版本匹配。对外部署默认设置 `NM_CHECKM2_LOWMEM=1` 与 `NM_CHECKM2_THREADS=1`，避免 4G 轻量云在 DIAMOND 阶段被系统杀掉。
+
+部署环境变量：
+
+```bash
+NM_CHECKM2_ENABLED=1
+NM_CHECKM2_ENV=checkm2
+NM_CHECKM2_PREFIX=/opt/nm-genome-database/micromamba/envs/checkm2
+NM_CHECKM2_BIN=/opt/nm-genome-database/micromamba/envs/checkm2/bin/checkm2
+NM_CHECKM2_DB=/var/lib/nm-genome-database/databases/checkm2/CheckM2_database/uniref100.KO.1.dmnd
+CHECKM2DB=/var/lib/nm-genome-database/databases/checkm2/CheckM2_database/uniref100.KO.1.dmnd
+NM_CHECKM2_LOWMEM=1
+NM_CHECKM2_THREADS=1
+```
+
+对外数据库资源包会默认把 `sample_database_app/uniref100.KO.1.dmnd` 放到 `NM_CHECKM2_DB` 指向的位置。
+
+## 5. 可选辅助环境
 
 `nm_auxiliary.yml` 是当前脚本复用 delivery 后半段模块时可能会触发的辅助工具集合，包含：
 
